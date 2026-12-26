@@ -5,12 +5,16 @@
 mod audio;
 #[path = "../bios.rs"]
 mod bios;
+#[path = "../device.rs"]
+mod device;
 #[path = "../dim.rs"]
 mod dim;
 #[path = "../display.rs"]
 mod display;
 #[path = "../foreground.rs"]
 mod foreground;
+#[path = "../links.rs"]
+mod links;
 #[allow(dead_code)] // the command-line tool also parses names
 #[path = "../modes.rs"]
 mod modes;
@@ -30,6 +34,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use links::Target;
 use settings::{Change, Profile, When};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::{
@@ -39,6 +44,71 @@ use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use wmi::BiosSwitch;
 
 const LOGO: &[u8] = include_bytes!("../../assets/horsepower.png");
+const SUPPORT: &[(&str, Target)] = &[
+    (
+        "Check warranty",
+        Target::Page("https://support.hp.com/us-en/check-warranty"),
+    ),
+    (
+        "Manuals and guides",
+        Target::Page("https://support.hp.com/us-en/products"),
+    ),
+    (
+        "Find a repair center",
+        Target::Page("https://support.hp.com/us-en/help/service-center"),
+    ),
+    (
+        "Start a repair order",
+        Target::Page("https://support.hp.com/us-en/repair"),
+    ),
+    (
+        "Contact HP",
+        Target::Page("https://support.hp.com/us-en/contact"),
+    ),
+    (
+        "Virtual Assistant",
+        Target::Page("https://virtualagent.hpcloud.hp.com/"),
+    ),
+];
+const DIAGNOSTICS: &[(&str, Target)] = &[
+    ("HP audio check", Target::HpTool("HPAudioCheck")),
+    (
+        "HP system test (operating system check)",
+        Target::HpTool("HPOSCheck"),
+    ),
+    (
+        "HP hardware diagnostics (download page)",
+        Target::Page("https://support.hp.com/us-en/help/hp-pc-hardware-diagnostics"),
+    ),
+    ("Windows memory test", Target::MemoryTest),
+    (
+        "HP Support Assistant",
+        Target::App(
+            "AD2F1837.HPSupportAssistant_v10z8vjag6ke6",
+            "AD2F1837.HPSupportAssistant",
+        ),
+    ),
+];
+const PRIVACY: &[(&str, Target)] = &[
+    (
+        "HP privacy choices (opens myHP)",
+        Target::App("AD2F1837.myHP_v10z8vjag6ke6", "App"),
+    ),
+    (
+        "HP Privacy Statement",
+        Target::Page("https://www.hp.com/us-en/privacy/privacy.html"),
+    ),
+    (
+        "HP terms of use",
+        Target::Page("https://www.hp.com/us-en/terms-of-use.html"),
+    ),
+    (
+        "Windows privacy settings",
+        Target::Page("ms-settings:privacy"),
+    ),
+];
+const SPATIAL_AUDIO: Target = Target::App("DTSInc.DTSSoundUnbound_t5j2fzbtdg37r", "App");
+const TOUCHPAD_SETTINGS: Target = Target::Page("ms-settings:devices-touchpad");
 const POWER_MODES: [modes::Overlay; 3] = [
     modes::Overlay::BestEfficiency,
     modes::Overlay::Balanced,
@@ -329,6 +399,8 @@ enum Tab {
     Display,
     Battery,
     Profiles,
+    Device,
+    Support,
 }
 
 struct App {
@@ -345,12 +417,21 @@ struct App {
     worker: Option<JoinHandle<()>>,
     /// Present while background windows are dimmed.
     dimmer: Option<dim::Dim>,
+    device_reader: Receiver<Vec<device::Section>>,
+    device: Vec<device::Section>,
 }
 
 fn toggle(ui: &mut egui::Ui, label: &str, value: Option<bool>, out: &mut Vec<bool>) {
     let Some(mut on) = value else { return };
     if ui.checkbox(&mut on, label).changed() {
         out.push(on);
+    }
+}
+
+/// A button that opens a page or tool; hidden when this PC does not have it.
+fn link(ui: &mut egui::Ui, label: &str, target: Target, error: &mut Option<String>) {
+    if links::available(target) && ui.button(label).clicked() {
+        *error = links::open(target).err();
     }
 }
 
@@ -449,6 +530,12 @@ impl App {
             Tab::Audio => {
                 audio_section(ui, false, &mut state.speaker, out);
                 audio_section(ui, true, &mut state.mic, out);
+                link(
+                    ui,
+                    "Spatial audio (DTS Sound Unbound)",
+                    SPATIAL_AUDIO,
+                    &mut self.error,
+                );
                 if ui.button("Restore default").clicked() {
                     for (mic, endpoint, percent) in
                         [(false, &state.speaker, 50), (true, &state.mic, 100)]
@@ -485,6 +572,12 @@ impl App {
                     &mut flags,
                 );
                 out.extend(flags.drain(..).map(Change::Gestures));
+                link(
+                    ui,
+                    "Touchpad feedback settings",
+                    TOUCHPAD_SETTINGS,
+                    &mut self.error,
+                );
                 ui.add_space(12.0);
                 if ui.button("Restore default").clicked() {
                     out.extend(state.brightness.map(|_| Change::Brightness(70)));
@@ -522,6 +615,32 @@ impl App {
                 out.extend(flags.drain(..).map(Change::BatteryExtender));
             }
             Tab::Profiles => self.profiles_tab(ui, out),
+            Tab::Device => {
+                if self.device.is_empty() {
+                    ui.label("Reading this PC...");
+                }
+                for section in &self.device {
+                    ui.strong(section.title);
+                    for (label, value) in &section.rows {
+                        ui.small(label);
+                        ui.add(egui::Label::new(value).wrap());
+                    }
+                    ui.add_space(12.0);
+                }
+            }
+            Tab::Support => {
+                for (title, entries) in [
+                    ("Diagnostics", DIAGNOSTICS),
+                    ("HP support", SUPPORT),
+                    ("Privacy", PRIVACY),
+                ] {
+                    ui.strong(title);
+                    for &(label, target) in entries {
+                        link(ui, label, target, &mut self.error);
+                    }
+                    ui.add_space(12.0);
+                }
+            }
         }
     }
 
@@ -657,6 +776,9 @@ impl eframe::App for App {
                 }
             }
         }
+        if let Ok(device) = self.device_reader.try_recv() {
+            self.device = device;
+        }
         let mut changes = Vec::new();
         egui::Frame::new().inner_margin(18.0).show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -684,13 +806,15 @@ impl eframe::App for App {
                 .map_or(String::new(), |percent| format!("Battery {percent}%, "));
             ui.label(format!("{battery}{source}"));
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for (tab, label) in [
                     (Tab::Performance, "Performance"),
                     (Tab::Audio, "Audio"),
                     (Tab::Display, "Display"),
                     (Tab::Battery, "Battery"),
                     (Tab::Profiles, "Profiles"),
+                    (Tab::Device, "Device"),
+                    (Tab::Support, "Support"),
                 ] {
                     ui.selectable_value(&mut self.tab, tab, label);
                 }
@@ -748,6 +872,12 @@ fn main() -> eframe::Result {
             theme(&context.egui_ctx);
             let window = context.egui_ctx.clone();
             let worker = std::thread::spawn(move || worker(command_queue, state_sender, window));
+            let (device_sender, device_reader) = channel();
+            let window = context.egui_ctx.clone();
+            std::thread::spawn(move || {
+                let _ = device_sender.send(device::read());
+                window.request_repaint();
+            });
             Ok(Box::new(App {
                 commands,
                 states,
@@ -761,6 +891,8 @@ fn main() -> eframe::Result {
                 saved: profiles::list().unwrap_or_default(),
                 worker: Some(worker),
                 dimmer: None,
+                device_reader,
+                device: Vec::new(),
             }))
         }),
     )

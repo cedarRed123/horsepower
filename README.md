@@ -10,7 +10,7 @@ This is an unofficial personal project. It is not affiliated with, or endorsed b
 
 ## What it does
 
-`horsepower.exe` is one window with five tabs. A control is hidden when its value cannot be read on the PC.
+`horsepower.exe` is one window with seven tabs. A control is hidden when its value cannot be read on the PC.
 
 | Tab | Controls |
 |---|---|
@@ -19,6 +19,8 @@ This is an unofficial personal project. It is not affiliated with, or endorsed b
 | Display | Internal panel brightness, HDR, touchpad edge swipes for brightness and volume (Elan and Synaptics drivers) |
 | Battery | Battery health (full-charge capacity against design capacity) and the BIOS "Adaptive Battery Extender" switch |
 | Profiles | Save the current settings under a name, apply or delete them, optionally set one to apply on battery and one when plugged in, and bind any of them to an app (one per exe) so it applies while that app has the focus. The battery extender is not included |
+| Device | Model, product and serial number, BIOS version, system board, processor, Windows, memory, graphics and audio devices, read locally |
+| Support | Diagnostics (HP audio check and operating system check, Windows memory test, HP Support Assistant, HP's hardware diagnostics page), HP warranty and support pages, and privacy links. Pages and tools open through Explorer, so they do not inherit administrator rights |
 
 The window also shows battery level and power source, and re-reads the settings every few seconds.
 

@@ -1,0 +1,121 @@
+//! What this PC is, read locally from WMI. Nothing is sent anywhere.
+
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::System::Wmi::{IWbemClassObject, IWbemServices};
+
+use crate::wmi;
+
+pub struct Section {
+    pub title: &'static str,
+    pub rows: Vec<(String, String)>,
+}
+
+fn field(row: &IWbemClassObject, name: &str) -> Option<String> {
+    let value = wmi::text(&wmi::get(row, name).ok()?).ok()?;
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+fn rows(services: &IWbemServices, class: &str) -> Vec<IWbemClassObject> {
+    wmi::all(services, &format!("SELECT * FROM {class}")).unwrap_or_default()
+}
+
+/// One labelled line per `(label, class, property)` that has a value.
+fn lines(services: &IWbemServices, wanted: &[(&str, &str, &str)]) -> Vec<(String, String)> {
+    wanted
+        .iter()
+        .filter_map(|&(label, class, property)| {
+            let value = field(rows(services, class).first()?, property)?;
+            Some((label.to_owned(), value))
+        })
+        .collect()
+}
+
+fn gigabytes(bytes: u64) -> String {
+    format!("{} GB", bytes >> 30)
+}
+
+fn memory(services: &IWbemServices) -> Vec<(String, String)> {
+    let mut total = 0;
+    let mut modules = Vec::new();
+    for (index, row) in rows(services, "Win32_PhysicalMemory").iter().enumerate() {
+        let Some(bytes) = field(row, "Capacity").and_then(|c| c.parse::<u64>().ok()) else {
+            continue;
+        };
+        total += bytes;
+        let mut parts = vec![gigabytes(bytes)];
+        parts.extend(field(row, "Manufacturer"));
+        parts.extend(field(row, "Speed").map(|speed| format!("{speed} MHz")));
+        modules.push((format!("Module {}", index + 1), parts.join(" ")));
+    }
+    if total > 0 {
+        modules.insert(0, ("Installed".to_owned(), gigabytes(total)));
+    }
+    modules
+}
+
+fn graphics(services: &IWbemServices) -> Vec<(String, String)> {
+    let mut lines = Vec::new();
+    for row in rows(services, "Win32_VideoController") {
+        let Some(name) = field(&row, "Name") else {
+            continue;
+        };
+        let mut parts = Vec::new();
+        if let (Some(width), Some(height)) = (
+            field(&row, "CurrentHorizontalResolution"),
+            field(&row, "CurrentVerticalResolution"),
+        ) {
+            parts.push(format!("{width} x {height}"));
+        }
+        parts.extend(field(&row, "CurrentRefreshRate").map(|rate| format!("{rate} Hz")));
+        parts.extend(field(&row, "DriverVersion").map(|version| format!("driver {version}")));
+        lines.push((name, parts.join(", ")));
+    }
+    lines
+}
+
+fn audio(services: &IWbemServices) -> Vec<(String, String)> {
+    let query = "SELECT * FROM Win32_PnPSignedDriver WHERE DeviceClass='MEDIA'";
+    wmi::all(services, query)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|row| {
+            let version = field(row, "DriverVersion").unwrap_or_default();
+            Some((field(row, "DeviceName")?, format!("driver {version}")))
+        })
+        .collect()
+}
+
+/// Slow (a second or two), so call it off the window's thread.
+pub fn read() -> Vec<Section> {
+    if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
+        return Vec::new();
+    }
+    let Ok(services) = wmi::connect(r"root\cimv2") else {
+        return Vec::new();
+    };
+    let computer = lines(
+        &services,
+        &[
+            ("Model", "Win32_ComputerSystem", "Model"),
+            ("Product number", "Win32_ComputerSystem", "SystemSKUNumber"),
+            ("Serial number", "Win32_BIOS", "SerialNumber"),
+            ("BIOS version", "Win32_BIOS", "SMBIOSBIOSVersion"),
+            ("System board", "Win32_BaseBoard", "Product"),
+            ("Board version", "Win32_BaseBoard", "Version"),
+            ("Processor", "Win32_Processor", "Name"),
+            ("Windows", "Win32_OperatingSystem", "Caption"),
+            ("Windows version", "Win32_OperatingSystem", "Version"),
+        ],
+    );
+    [
+        ("This PC", computer),
+        ("Memory", memory(&services)),
+        ("Graphics", graphics(&services)),
+        ("Audio devices", audio(&services)),
+    ]
+    .into_iter()
+    .filter(|(_, rows)| !rows.is_empty())
+    .map(|(title, rows)| Section { title, rows })
+    .collect()
+}

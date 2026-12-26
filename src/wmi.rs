@@ -40,7 +40,7 @@ pub fn connect(namespace: &str) -> Result<IWbemServices> {
     }
 }
 
-pub fn first(services: &IWbemServices, query: &str) -> Result<IWbemClassObject> {
+pub fn all(services: &IWbemServices, query: &str) -> Result<Vec<IWbemClassObject>> {
     unsafe {
         let rows = services.ExecQuery(
             &BSTR::from("WQL"),
@@ -48,11 +48,24 @@ pub fn first(services: &IWbemServices, query: &str) -> Result<IWbemClassObject> 
             WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
             None,
         )?;
-        let mut row = [None];
-        let mut count = 0;
-        rows.Next(WBEM_INFINITE, &mut row, &mut count).ok()?;
-        row[0].take().ok_or_else(|| E_FAIL.into())
+        let mut found = Vec::new();
+        loop {
+            let mut row = [None];
+            let mut count = 0;
+            rows.Next(WBEM_INFINITE, &mut row, &mut count).ok()?;
+            match row[0].take() {
+                Some(row) => found.push(row),
+                None => return Ok(found),
+            }
+        }
     }
+}
+
+pub fn first(services: &IWbemServices, query: &str) -> Result<IWbemClassObject> {
+    all(services, query)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| E_FAIL.into())
 }
 
 pub fn get(object: &IWbemClassObject, name: &str) -> Result<VARIANT> {
