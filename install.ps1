@@ -19,7 +19,11 @@ try {
     }
     New-Item -ItemType Directory -Force $dir | Out-Null
     Stop-ScheduledTask -TaskName HorsePower -ErrorAction SilentlyContinue
-    Get-Process horsepower -ErrorAction SilentlyContinue | Where-Object Path -eq $exe | Stop-Process -Force
+    $running = Get-Process horsepower -ErrorAction SilentlyContinue | Where-Object Path -eq $exe
+    if ($running) {
+        $running | Stop-Process -Force
+        $running | Wait-Process -Timeout 15
+    }
     Start-Sleep 1
     Copy-Item (Join-Path $PSScriptRoot 'target\release\horsepower.exe') $exe -Force
     # Check the protected copy, not the source, against the hash taken at build time.
