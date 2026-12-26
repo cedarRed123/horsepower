@@ -44,7 +44,40 @@ const POWER_MODES: [modes::Overlay; 3] = [
     modes::Overlay::Balanced,
     modes::Overlay::BestPerformance,
 ];
-const ACCENT: egui::Color32 = egui::Color32::from_rgb(222, 101, 45);
+// The icon's rust-and-sand palette, adjusted for a dark window.
+const ACCENT: egui::Color32 = egui::Color32::from_rgb(0xff, 0x7a, 0x26);
+const RUST: egui::Color32 = egui::Color32::from_rgb(0xc8, 0x42, 0x0a);
+const BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0x1f, 0x10, 0x0a);
+const SURFACE: egui::Color32 = egui::Color32::from_rgb(0x2e, 0x18, 0x0e);
+const RAISED: egui::Color32 = egui::Color32::from_rgb(0x42, 0x22, 0x14);
+const SAND: egui::Color32 = egui::Color32::from_rgb(0xff, 0xee, 0xda);
+
+fn theme(context: &egui::Context) {
+    context.set_theme(egui::Theme::Dark);
+    context.all_styles_mut(|style| {
+        let visuals = &mut style.visuals;
+        visuals.panel_fill = BACKGROUND;
+        visuals.window_fill = SURFACE;
+        visuals.extreme_bg_color = SURFACE;
+        visuals.selection.bg_fill = RUST;
+        visuals.selection.stroke.color = SAND;
+        let widgets = &mut visuals.widgets;
+        widgets.noninteractive.fg_stroke.color = SAND;
+        widgets.noninteractive.bg_stroke.color = RAISED;
+        for (widget, fill) in [
+            (&mut widgets.inactive, SURFACE),
+            (&mut widgets.hovered, RAISED),
+            (&mut widgets.active, RAISED),
+            (&mut widgets.open, RAISED),
+        ] {
+            widget.bg_fill = fill;
+            widget.weak_bg_fill = fill;
+            widget.fg_stroke.color = SAND;
+        }
+        // Checkboxes and slider rails need to stand out from the background.
+        widgets.inactive.bg_fill = RAISED;
+    });
+}
 
 /// A part that could not be read is `None` and its controls are hidden.
 struct State {
@@ -602,6 +635,10 @@ fn app_picker(ui: &mut egui::Ui, id: &str, app: &mut Option<String>) {
 }
 
 impl eframe::App for App {
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        BACKGROUND.to_normalized_gamma_f32()
+    }
+
     /// Closing waits for the worker to put back what an app profile changed.
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.commands = channel().0;
@@ -708,6 +745,7 @@ fn main() -> eframe::Result {
             });
             let (commands, command_queue) = channel();
             let (state_sender, states) = channel();
+            theme(&context.egui_ctx);
             let window = context.egui_ctx.clone();
             let worker = std::thread::spawn(move || worker(command_queue, state_sender, window));
             Ok(Box::new(App {
