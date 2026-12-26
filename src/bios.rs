@@ -22,6 +22,43 @@ const READ: u32 = 1;
 const WRITE: u32 = 2;
 const PLATFORM_DATA: u32 = 0x0D;
 const THERMAL_MODE: u32 = 0x4C;
+#[allow(dead_code)] // used by the app, not the command line tool
+const BATTERY: u32 = 0x07;
+
+/// What the BIOS reports about the battery (read-only).
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Battery {
+    pub design_capacity: u16,
+    pub full_capacity: u16,
+    pub cycles: u16,
+    pub celsius: u16,
+    pub millivolts: u16,
+    pub serial: String,
+}
+
+impl Battery {
+    #[allow(dead_code)]
+    fn parse(data: &[u8]) -> Option<Self> {
+        let word = |at: usize| Some(u16::from_le_bytes([*data.get(at)?, *data.get(at + 1)?]));
+        let serial = data.get(0x1C..0x2C)?;
+        let celsius = word(0x0A)?;
+        Some(Self {
+            design_capacity: word(0x00)?,
+            full_capacity: word(0x02)?,
+            cycles: word(0x08)?,
+            // myHP discards readings above 200 as bogus.
+            celsius: (celsius <= 200).then_some(celsius)?,
+            millivolts: word(0x0C)?,
+            serial: serial
+                .iter()
+                .take_while(|&&byte| byte != 0)
+                .filter(|byte| byte.is_ascii_graphic())
+                .map(|&byte| char::from(byte))
+                .collect(),
+        })
+    }
+}
 
 windows::core::link!("powrprof.dll" "system" fn PowerGetUserConfiguredACPowerMode(mode: *mut GUID) -> u32);
 windows::core::link!("powrprof.dll" "system" fn PowerGetUserConfiguredDCPowerMode(mode: *mut GUID) -> u32);
@@ -167,6 +204,12 @@ impl Bios {
 
     pub fn mode(&self) -> Result<u8> {
         Ok(self.call(READ, THERMAL_MODE, &[], 4)?[0])
+    }
+
+    /// The first battery, or `None` when the BIOS gives nothing usable.
+    #[allow(dead_code)]
+    pub fn battery(&self) -> Option<Battery> {
+        Battery::parse(&self.call(READ, BATTERY, &[0], 128).ok()?)
     }
 
     fn set_mode(&self, mode: u8) -> Result<()> {

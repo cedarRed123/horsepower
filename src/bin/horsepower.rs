@@ -56,6 +56,7 @@ struct State {
     on_ac: bool,
     battery: Option<u8>,
     health: Option<u8>,
+    details: Option<bios::Battery>,
     speaker: Option<audio::Endpoint>,
     mic: Option<audio::Endpoint>,
     brightness: Option<u8>,
@@ -134,6 +135,7 @@ fn read(bios: Option<&bios::Bios>) -> State {
         on_ac: power.ACLineStatus == 1,
         battery,
         health: battery_health(),
+        details: bios.and_then(|b| b.battery()),
         speaker: audio::read(false).ok(),
         mic: audio::read(true).ok(),
         brightness: display::brightness().ok(),
@@ -461,6 +463,22 @@ impl App {
             Tab::Battery => {
                 if let Some(health) = state.health {
                     ui.label(format!("Health: holds {health}% of its original capacity"));
+                }
+                if let Some(battery) = &state.details {
+                    ui.label(format!("Temperature: {} °C", battery.celsius));
+                    ui.label(format!("Charge cycles: {}", battery.cycles));
+                    ui.collapsing("Advanced information", |ui| {
+                        ui.label(format!(
+                            "Full charge: {} of {} design",
+                            battery.full_capacity, battery.design_capacity
+                        ));
+                        ui.label(format!(
+                            "Voltage: {:.2} V",
+                            f32::from(battery.millivolts) / 1000.0
+                        ));
+                        ui.label(format!("Serial number: {}", battery.serial));
+                    });
+                    ui.add_space(8.0);
                 }
                 toggle(
                     ui,

@@ -28,7 +28,7 @@ The Display tab can also dim background windows while HorsePower is running. Res
 
 ## Limits
 
-- Not covered from myHP: the 80% charge limit, mic noise reduction, mic mode, speaker swap and per-application audio/display profiles as separate lists (a HorsePower profile can be bound to an app instead).
+- Not covered from myHP: the 80% charge limit (the test laptop's BIOS does not offer it), mic noise reduction, mic mode, speaker swap and per-application audio/display profiles as separate lists (a HorsePower profile can be bound to an app instead).
 - The only BIOS things it writes are the performance profile, "Fan Always On" and "Adaptive Battery Extender".
 - The two BIOS switches are written with an empty setup password, so they will fail if a BIOS setup password is set.
 - Changing profile does not update myHP's saved records, so myHP can show an older selection.
