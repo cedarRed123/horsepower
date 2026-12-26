@@ -1,0 +1,3 @@
+[target.x86_64-pc-windows-msvc]
+# Link the C runtime statically: fewer DLLs for an elevated process to load.
+rustflags = ["-C", "target-feature=+crt-static"]

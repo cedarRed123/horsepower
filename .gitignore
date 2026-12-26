@@ -1,0 +1,4 @@
+/target/
+/verify.txt
+/install.txt
+*.log

@@ -1,0 +1,573 @@
+//! HorsePower: the myHP settings for this laptop, in one small window.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+#[path = "../audio.rs"]
+mod audio;
+#[path = "../bios.rs"]
+mod bios;
+#[path = "../display.rs"]
+mod display;
+#[allow(dead_code)] // the command-line tool also parses names
+#[path = "../modes.rs"]
+mod modes;
+#[path = "../profiles.rs"]
+mod profiles;
+#[path = "../settings.rs"]
+mod settings;
+#[path = "../touchpad.rs"]
+mod touchpad;
+#[path = "../winpower.rs"]
+mod winpower;
+#[path = "../wmi.rs"]
+mod wmi;
+
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::time::Duration;
+
+use eframe::egui;
+use settings::{Change, Profile, When};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::System::LibraryLoader::{
+    SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use wmi::BiosSwitch;
+
+const LOGO: &[u8] = include_bytes!("../../assets/horsepower.png");
+const POWER_MODES: [modes::Overlay; 3] = [
+    modes::Overlay::BestEfficiency,
+    modes::Overlay::Balanced,
+    modes::Overlay::BestPerformance,
+];
+const ACCENT: egui::Color32 = egui::Color32::from_rgb(222, 101, 45);
+
+/// A part that could not be read is `None` and its controls are hidden.
+struct State {
+    profiles: Vec<u8>,
+    mode: Option<u8>,
+    power_mode: Option<u8>,
+    plan: Option<u128>,
+    plans: Vec<(u128, String)>,
+    on_ac: bool,
+    battery: Option<u8>,
+    health: Option<u8>,
+    speaker: Option<audio::Endpoint>,
+    mic: Option<audio::Endpoint>,
+    brightness: Option<u8>,
+    hdr: Option<bool>,
+    gestures: Option<bool>,
+    fan: Option<bool>,
+    extender: Option<bool>,
+}
+
+impl State {
+    /// What "save profile" stores. The battery extender is left out on purpose.
+    fn snapshot(&self) -> Vec<Change> {
+        let mut changes = Vec::new();
+        changes.extend(self.mode.map(Change::Mode));
+        // After the HP mode, which also moves the Windows power mode.
+        changes.extend(self.plan.map(Change::Plan));
+        changes.extend(self.power_mode.map(Change::PowerMode));
+        for (mic, endpoint) in [(false, &self.speaker), (true, &self.mic)] {
+            if let Some(e) = endpoint {
+                changes.push(Change::Device {
+                    mic,
+                    id: e.current.clone(),
+                });
+                changes.push(Change::Volume {
+                    mic,
+                    percent: e.volume,
+                });
+                changes.push(Change::Mute {
+                    mic,
+                    muted: e.muted,
+                });
+            }
+        }
+        changes.extend(self.brightness.map(Change::Brightness));
+        changes.extend(self.hdr.map(Change::Hdr));
+        changes.extend(self.gestures.map(Change::Gestures));
+        changes.extend(self.fan.map(Change::FanAlwaysOn));
+        changes
+    }
+}
+
+/// Full-charge capacity as a share of the design capacity.
+fn battery_health() -> Option<u8> {
+    let services = wmi::connect(r"root\wmi").ok()?;
+    let number = |class: &str, name: &str| {
+        let row = wmi::first(&services, &format!("SELECT * FROM {class}")).ok()?;
+        wmi::text(&wmi::get(&row, name).ok()?)
+            .ok()?
+            .parse::<u64>()
+            .ok()
+    };
+    let full = number("BatteryFullChargedCapacity", "FullChargedCapacity")?;
+    let design = number("BatteryStaticData", "DesignedCapacity")?;
+    (design > 0).then(|| (full * 100 / design).min(100) as u8)
+}
+
+fn read(bios: Option<&bios::Bios>) -> State {
+    let mut power = SYSTEM_POWER_STATUS::default();
+    let battery = unsafe { GetSystemPowerStatus(&mut power) }
+        .ok()
+        .and((power.BatteryLifePercent <= 100).then_some(power.BatteryLifePercent));
+    State {
+        profiles: bios
+            .and_then(|b| b.support_flags().ok())
+            .map(modes::supported)
+            .unwrap_or_default(),
+        mode: bios.and_then(|b| b.mode().ok()),
+        power_mode: bios::power_mode().ok().and_then(|(_, current)| {
+            POWER_MODES
+                .iter()
+                .position(|overlay| *overlay == current)
+                .map(|level| level as u8)
+        }),
+        plan: winpower::active().ok(),
+        plans: winpower::plans().unwrap_or_default(),
+        on_ac: power.ACLineStatus == 1,
+        battery,
+        health: battery_health(),
+        speaker: audio::read(false).ok(),
+        mic: audio::read(true).ok(),
+        brightness: display::brightness().ok(),
+        hdr: display::hdr(),
+        gestures: touchpad::gestures().ok(),
+        fan: BiosSwitch::FanAlwaysOn.read().ok(),
+        extender: BiosSwitch::BatteryExtender.read().ok(),
+    }
+}
+
+fn apply(bios: Option<&bios::Bios>, change: &Change) -> Result<(), String> {
+    let text = |err: windows::core::Error| format!("Could not change that setting: {err}");
+    match change {
+        Change::Mode(mode) => bios.ok_or("No BIOS connection.")?.apply(*mode),
+        Change::Plan(plan) => winpower::set(*plan).map_err(text),
+        Change::PowerMode(level) => {
+            let overlay = POWER_MODES
+                .get(usize::from(*level))
+                .ok_or("Unknown power mode.")?;
+            bios::set_power_mode(*overlay).map_err(text)
+        }
+        Change::Device { mic, id } => {
+            let known = audio::read(*mic).map_err(text)?;
+            if !known.devices.iter().any(|(device, _)| device == id) {
+                return Err("That audio device is not connected.".to_owned());
+            }
+            audio::set_default(id).map_err(text)
+        }
+        Change::Volume { mic, percent } => audio::set_volume(*mic, *percent).map_err(text),
+        Change::Mute { mic, muted } => audio::set_mute(*mic, *muted).map_err(text),
+        Change::Brightness(percent) => display::set_brightness(*percent).map_err(text),
+        Change::Hdr(on) => display::set_hdr(*on).map_err(text),
+        Change::Gestures(on) => touchpad::set_gestures(*on).map_err(text),
+        Change::FanAlwaysOn(on) => BiosSwitch::FanAlwaysOn.write(*on).map_err(text),
+        Change::BatteryExtender(on) => BiosSwitch::BatteryExtender.write(*on).map_err(text),
+    }
+}
+
+fn apply_all(bios: Option<&bios::Bios>, changes: &[Change]) -> Option<String> {
+    let mut failed = Vec::new();
+    for change in changes {
+        // Skip what this PC already has, so profiles apply quietly.
+        if changes.len() > 1 && read(bios).snapshot().contains(change) {
+            continue;
+        }
+        if let Err(err) = apply(bios, change) {
+            failed.push(err);
+        }
+    }
+    (!failed.is_empty()).then(|| failed.join("\n"))
+}
+
+/// Hardware calls take a moment, so they stay off the window's thread.
+fn worker(
+    commands: Receiver<Vec<Change>>,
+    states: Sender<(State, Option<String>)>,
+    window: egui::Context,
+) {
+    let send = |state, error| {
+        let _ = states.send((state, error));
+        window.request_repaint();
+    };
+    let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok() };
+    let bios = com.ok().and_then(|()| bios::Bios::connect().ok());
+    let first = read(bios.as_ref());
+    let mut on_ac = first.on_ac;
+    send(first, None);
+    loop {
+        // Re-read every few seconds so changes made elsewhere show up.
+        let changes = match commands.recv_timeout(Duration::from_secs(3)) {
+            Ok(changes) => changes,
+            Err(RecvTimeoutError::Timeout) => Vec::new(),
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        let mut error = apply_all(bios.as_ref(), &changes);
+        let mut state = read(bios.as_ref());
+        // Plugging in or unplugging applies that power source's profile.
+        if state.on_ac != on_ac {
+            on_ac = state.on_ac;
+            let wanted = profiles::list()
+                .unwrap_or_default()
+                .into_iter()
+                .find(|p| p.when == When::power(on_ac));
+            if let Some(profile) = wanted {
+                error = apply_all(bios.as_ref(), &profile.changes);
+                state = read(bios.as_ref());
+            }
+        }
+        send(state, error);
+    }
+}
+
+#[derive(PartialEq, Clone, Copy)]
+enum Tab {
+    Performance,
+    Audio,
+    Display,
+    Battery,
+    Profiles,
+}
+
+struct App {
+    commands: Sender<Vec<Change>>,
+    states: Receiver<(State, Option<String>)>,
+    state: Option<State>,
+    error: Option<String>,
+    logo: Option<egui::TextureHandle>,
+    tab: Tab,
+    name: String,
+    when: When,
+    saved: Vec<Profile>,
+}
+
+fn toggle(ui: &mut egui::Ui, label: &str, value: Option<bool>, out: &mut Vec<bool>) {
+    let Some(mut on) = value else { return };
+    if ui.checkbox(&mut on, label).changed() {
+        out.push(on);
+    }
+}
+
+/// Sends only when the drag or keypress ends, not on every pixel.
+fn slider(ui: &mut egui::Ui, label: &str, value: &mut u8) -> Option<u8> {
+    ui.label(label);
+    let response = ui.add(egui::Slider::new(value, 0..=100).suffix("%"));
+    (response.drag_stopped() || (response.changed() && !response.dragged())).then_some(*value)
+}
+
+fn audio_section(
+    ui: &mut egui::Ui,
+    mic: bool,
+    endpoint: &mut Option<audio::Endpoint>,
+    out: &mut Vec<Change>,
+) {
+    let Some(e) = endpoint else { return };
+    ui.strong(if mic { "Microphone" } else { "Speakers" });
+    let current = e
+        .devices
+        .iter()
+        .find(|(id, _)| *id == e.current)
+        .map_or("", |(_, name)| name.as_str())
+        .to_owned();
+    egui::ComboBox::from_id_salt(("device", mic))
+        .width(ui.available_width() - 8.0)
+        .truncate()
+        .selected_text(current)
+        .show_ui(ui, |ui| {
+            for (id, name) in &e.devices {
+                if ui.selectable_label(*id == e.current, name).clicked() && *id != e.current {
+                    out.push(Change::Device {
+                        mic,
+                        id: id.clone(),
+                    });
+                }
+            }
+        });
+    if let Some(percent) = slider(ui, "Volume", &mut e.volume) {
+        out.push(Change::Volume { mic, percent });
+    }
+    if ui.checkbox(&mut e.muted, "Mute").changed() {
+        out.push(Change::Mute {
+            mic,
+            muted: e.muted,
+        });
+    }
+    ui.add_space(12.0);
+}
+
+impl App {
+    fn settings_tab(&mut self, ui: &mut egui::Ui, out: &mut Vec<Change>) {
+        let Some(state) = &mut self.state else { return };
+        let mut flags = Vec::new();
+        match self.tab {
+            Tab::Performance => {
+                ui.strong("HP profile");
+                for &mode in &state.profiles {
+                    let selected = state.mode == Some(mode);
+                    let mut text = egui::RichText::new(modes::name(mode)).size(17.0);
+                    if selected {
+                        text = text.strong().color(egui::Color32::WHITE);
+                    }
+                    let mut button =
+                        egui::Button::new(text).min_size(egui::vec2(ui.available_width(), 38.0));
+                    if selected {
+                        button = button.fill(ACCENT);
+                    }
+                    if ui.add(button).clicked() && !selected {
+                        out.push(Change::Mode(mode));
+                    }
+                }
+                ui.add_space(8.0);
+                toggle(ui, "Fan always on (BIOS)", state.fan, &mut flags);
+                out.extend(flags.drain(..).map(Change::FanAlwaysOn));
+                ui.add_space(12.0);
+                ui.strong("Windows power mode");
+                ui.horizontal_wrapped(|ui| {
+                    for (level, overlay) in POWER_MODES.iter().enumerate() {
+                        let level = level as u8;
+                        let selected = state.power_mode == Some(level);
+                        if ui.selectable_label(selected, overlay.name()).clicked() && !selected {
+                            out.push(Change::PowerMode(level));
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                ui.strong("Windows power plan");
+                for (plan, name) in &state.plans {
+                    let selected = state.plan == Some(*plan);
+                    if ui.radio(selected, name).clicked() && !selected {
+                        out.push(Change::Plan(*plan));
+                    }
+                }
+            }
+            Tab::Audio => {
+                audio_section(ui, false, &mut state.speaker, out);
+                audio_section(ui, true, &mut state.mic, out);
+            }
+            Tab::Display => {
+                if let Some(brightness) = &mut state.brightness {
+                    out.extend(slider(ui, "Brightness", brightness).map(Change::Brightness));
+                }
+                toggle(ui, "HDR", state.hdr, &mut flags);
+                out.extend(flags.drain(..).map(Change::Hdr));
+                ui.add_space(12.0);
+                ui.strong("Touchpad");
+                toggle(
+                    ui,
+                    "Edge swipes for brightness and volume",
+                    state.gestures,
+                    &mut flags,
+                );
+                out.extend(flags.drain(..).map(Change::Gestures));
+            }
+            Tab::Battery => {
+                if let Some(health) = state.health {
+                    ui.label(format!("Health: holds {health}% of its original capacity"));
+                }
+                toggle(
+                    ui,
+                    "Adaptive Battery Extender (BIOS)",
+                    state.extender,
+                    &mut flags,
+                );
+                out.extend(flags.drain(..).map(Change::BatteryExtender));
+                ui.add_space(8.0);
+                ui.label("myHP's 80% charge limit is not in HorsePower yet.");
+            }
+            Tab::Profiles => self.profiles_tab(ui, out),
+        }
+    }
+
+    fn profiles_tab(&mut self, ui: &mut egui::Ui, out: &mut Vec<Change>) {
+        ui.label("Save the current settings under a name, then bring them back in one click.");
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.name)
+                    .hint_text("Profile name")
+                    .char_limit(40),
+            );
+        });
+        let mut save = None;
+        ui.horizontal(|ui| {
+            ui.label("Use it:");
+            when_picker(ui, "new", &mut self.when);
+            let name = self.name.trim().to_owned();
+            if ui
+                .add_enabled(!name.is_empty(), egui::Button::new("Save"))
+                .clicked()
+            {
+                if let Some(state) = &self.state {
+                    save = Some(Profile {
+                        name,
+                        when: self.when,
+                        changes: state.snapshot(),
+                    });
+                    self.name.clear();
+                    self.when = When::Manual;
+                }
+            }
+        });
+        ui.small(
+            "One profile can be set for battery and one for plugged in. \
+             They switch by themselves while HorsePower is open or minimised.",
+        );
+        ui.add_space(8.0);
+        let mut remove = None;
+        for profile in &self.saved {
+            ui.horizontal(|ui| {
+                if ui.button("Apply").clicked() {
+                    out.extend(profile.changes.iter().cloned());
+                }
+                if ui.button("Delete").clicked() {
+                    remove = Some(profile.name.clone());
+                }
+                let mut when = profile.when;
+                when_picker(ui, &profile.name, &mut when);
+                if when != profile.when {
+                    save = Some(Profile {
+                        when,
+                        ..profile.clone()
+                    });
+                }
+                ui.label(&profile.name);
+            });
+        }
+        let result = match (save, remove) {
+            (Some(profile), _) => profiles::save(&profile),
+            (None, Some(name)) => profiles::delete(&name),
+            (None, None) => return,
+        };
+        if let Err(err) = result {
+            self.error = Some(format!("Could not update profiles: {err}"));
+        }
+        self.saved = profiles::list().unwrap_or_default();
+    }
+}
+
+fn when_picker(ui: &mut egui::Ui, id: &str, when: &mut When) {
+    egui::ComboBox::from_id_salt(("when", id))
+        .width(130.0)
+        .selected_text(when.label())
+        .show_ui(ui, |ui| {
+            for option in When::ALL {
+                ui.selectable_value(when, option, option.label());
+            }
+        });
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        // Do not overwrite a slider while it is being dragged.
+        if !ui.input(|i| i.pointer.any_down()) {
+            while let Ok((state, error)) = self.states.try_recv() {
+                self.state = Some(state);
+                if error.is_some() {
+                    self.error = error;
+                }
+            }
+        }
+        let mut changes = Vec::new();
+        egui::Frame::new().inner_margin(18.0).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if let Some(logo) = &self.logo {
+                    ui.add(egui::Image::new((logo.id(), egui::vec2(44.0, 44.0))));
+                }
+                ui.label(
+                    egui::RichText::new("HorsePower")
+                        .size(26.0)
+                        .strong()
+                        .color(ACCENT),
+                );
+            });
+            let Some(state) = &self.state else {
+                ui.label("Reading this PC...");
+                return;
+            };
+            let source = if state.on_ac {
+                "plugged in"
+            } else {
+                "on battery"
+            };
+            let battery = state
+                .battery
+                .map_or(String::new(), |percent| format!("Battery {percent}%, "));
+            ui.label(format!("{battery}{source}"));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                for (tab, label) in [
+                    (Tab::Performance, "Performance"),
+                    (Tab::Audio, "Audio"),
+                    (Tab::Display, "Display"),
+                    (Tab::Battery, "Battery"),
+                    (Tab::Profiles, "Profiles"),
+                ] {
+                    ui.selectable_value(&mut self.tab, tab, label);
+                }
+            });
+            ui.separator();
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                self.settings_tab(ui, &mut changes);
+                if let Some(err) = &self.error {
+                    ui.add_space(8.0);
+                    ui.colored_label(ui.visuals().error_fg_color, err);
+                }
+            });
+        });
+        if !changes.is_empty() {
+            self.error = None;
+            if self.commands.send(changes).is_err() {
+                self.error = Some("Lost the hardware connection. Restart HorsePower.".to_owned());
+            }
+        }
+    }
+}
+
+fn main() -> eframe::Result {
+    // Elevated: never load a DLL from PATH or the current folder.
+    if unsafe {
+        SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR)
+    }
+    .is_err()
+    {
+        std::process::exit(1);
+    }
+    let icon = eframe::icon_data::from_png_bytes(LOGO).unwrap_or_default();
+    let header = egui::ColorImage::from_rgba_unmultiplied(
+        [icon.width as usize, icon.height as usize],
+        &icon.rgba,
+    );
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_icon(icon)
+            .with_inner_size([440.0, 640.0])
+            .with_min_inner_size([360.0, 420.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "HorsePower",
+        options,
+        Box::new(move |context| {
+            let logo = (header.width() > 0).then(|| {
+                context
+                    .egui_ctx
+                    .load_texture("logo", header, egui::TextureOptions::LINEAR)
+            });
+            let (commands, command_queue) = channel();
+            let (state_sender, states) = channel();
+            let window = context.egui_ctx.clone();
+            std::thread::spawn(move || worker(command_queue, state_sender, window));
+            Ok(Box::new(App {
+                commands,
+                states,
+                state: None,
+                error: None,
+                logo,
+                tab: Tab::Performance,
+                name: String::new(),
+                when: When::Manual,
+                saved: profiles::list().unwrap_or_default(),
+            }))
+        }),
+    )
+}

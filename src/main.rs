@@ -1,0 +1,162 @@
+use std::ffi::OsString;
+use std::process::ExitCode;
+
+#[cfg(windows)]
+mod bios;
+#[cfg(windows)]
+mod cache;
+#[cfg(any(windows, test))]
+mod modes;
+#[cfg(windows)]
+mod platform;
+#[cfg(test)]
+#[allow(dead_code)] // only its tests run here
+mod settings;
+
+const USAGE: &str = "Usage: hp-control <open|status|cached-status|list|set PROFILE>";
+
+#[derive(Debug, PartialEq, Eq)]
+enum Action {
+    Help,
+    Open,
+    Status,
+    CachedStatus,
+    List,
+    Set(String),
+}
+
+fn parse(args: Vec<String>) -> Result<Action, String> {
+    match args.as_slice() {
+        [command] if matches!(command.as_str(), "-h" | "--help" | "help") => Ok(Action::Help),
+        [command] if command == "open" => Ok(Action::Open),
+        [command] if command == "status" => Ok(Action::Status),
+        [command] if command == "cached-status" => Ok(Action::CachedStatus),
+        [command] if command == "list" => Ok(Action::List),
+        [command, profile @ ..] if command == "set" && !profile.is_empty() => {
+            let profile = profile.join(" ").trim().to_owned();
+            if profile.is_empty() {
+                Err(USAGE.to_owned())
+            } else {
+                Ok(Action::Set(profile))
+            }
+        }
+        _ => Err(USAGE.to_owned()),
+    }
+}
+
+fn run(action: Action) -> Result<ExitCode, String> {
+    if action == Action::Help {
+        println!("{USAGE}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    run_platform(action)
+}
+
+#[cfg(windows)]
+fn print_cache(data: cache::Snapshot) {
+    println!("Cached myHP Performance Control data. Live profile unverified.");
+    for (label, mode) in [
+        ("Displayed profile", data.displayed),
+        ("Last selected non-Power Saver profile", data.last_non_saver),
+    ] {
+        match mode {
+            Some(code) => println!(
+                "{label}: {} ({code})",
+                modes::name(u8::try_from(code).unwrap_or(u8::MAX))
+            ),
+            None => println!("{label}: unavailable"),
+        }
+    }
+    for (label, value) in [
+        ("Energy Saver", data.energy_saver),
+        ("Promoted to Performance", data.promoted),
+        ("On AC power", data.on_ac),
+    ] {
+        let state = match value {
+            Some(true) => "yes",
+            Some(false) => "no",
+            None => "unavailable",
+        };
+        println!("{label}: {state}");
+    }
+}
+
+#[cfg(windows)]
+fn run_platform(action: Action) -> Result<ExitCode, String> {
+    let _apartment = platform::Apartment::initialize()
+        .map_err(|err| format!("Could not initialize Windows COM: {err}"))?;
+    if action == Action::CachedStatus {
+        print_cache(cache::read()?);
+    } else {
+        platform::run(action)?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(not(windows))]
+fn run_platform(_: Action) -> Result<ExitCode, String> {
+    Err("HP Performance Control requires Windows and myHP".to_owned())
+}
+
+fn main() -> ExitCode {
+    let args = std::env::args_os()
+        .skip(1)
+        .map(OsString::into_string)
+        .collect::<Result<Vec<_>, _>>();
+    match args
+        .map_err(|_| "Arguments must be valid Unicode".to_owned())
+        .and_then(parse)
+        .and_then(run)
+    {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("{err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arguments(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| (*arg).to_owned()).collect()
+    }
+
+    #[test]
+    fn parses_read_only_commands() {
+        assert_eq!(parse(arguments(&["open"])), Ok(Action::Open));
+        assert_eq!(parse(arguments(&["status"])), Ok(Action::Status));
+        assert_eq!(
+            parse(arguments(&["cached-status"])),
+            Ok(Action::CachedStatus)
+        );
+        assert_eq!(parse(arguments(&["list"])), Ok(Action::List));
+    }
+
+    #[test]
+    fn parses_multiword_profiles() {
+        assert_eq!(
+            parse(arguments(&["set", "Quiet Enhanced"])),
+            Ok(Action::Set("Quiet Enhanced".to_owned()))
+        );
+        assert_eq!(
+            parse(arguments(&["set", "Smart", "sense"])),
+            Ok(Action::Set("Smart sense".to_owned()))
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_syntax() {
+        for args in [
+            &[][..],
+            &["set"],
+            &["set", " "],
+            &["list", "extra"],
+            &["unknown"],
+        ] {
+            assert!(parse(arguments(args)).is_err());
+        }
+    }
+}

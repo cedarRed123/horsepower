@@ -1,0 +1,167 @@
+//! Small WMI helpers, and the few HP BIOS settings that are safe to flip.
+
+use windows::core::{Interface, Result, BSTR, HSTRING, PCWSTR};
+use windows::Win32::Foundation::E_FAIL;
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoSetProxyBlanket, CLSCTX_INPROC_SERVER, EOAC_NONE,
+    RPC_C_AUTHN_LEVEL_PKT_PRIVACY, RPC_C_IMP_LEVEL_IMPERSONATE,
+};
+use windows::Win32::System::Variant::{VariantToString, VariantToUInt32, VARIANT};
+use windows::Win32::System::Wmi::{
+    IWbemClassObject, IWbemLocator, IWbemServices, WbemLocator, WBEM_FLAG_FORWARD_ONLY,
+    WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_GENERIC_FLAG_TYPE, WBEM_INFINITE,
+};
+
+pub fn connect(namespace: &str) -> Result<IWbemServices> {
+    unsafe {
+        let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER)?;
+        let empty = BSTR::new();
+        let services = locator.ConnectServer(
+            &BSTR::from(namespace),
+            &empty,
+            &empty,
+            &empty,
+            0,
+            &empty,
+            None,
+        )?;
+        // 10 = RPC_C_AUTHN_WINNT, 0 = RPC_C_AUTHZ_NONE
+        CoSetProxyBlanket(
+            &services,
+            10,
+            0,
+            PCWSTR::null(),
+            RPC_C_AUTHN_LEVEL_PKT_PRIVACY,
+            RPC_C_IMP_LEVEL_IMPERSONATE,
+            None,
+            EOAC_NONE,
+        )?;
+        Ok(services)
+    }
+}
+
+pub fn first(services: &IWbemServices, query: &str) -> Result<IWbemClassObject> {
+    unsafe {
+        let rows = services.ExecQuery(
+            &BSTR::from("WQL"),
+            &BSTR::from(query),
+            WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+            None,
+        )?;
+        let mut row = [None];
+        let mut count = 0;
+        rows.Next(WBEM_INFINITE, &mut row, &mut count).ok()?;
+        row[0].take().ok_or_else(|| E_FAIL.into())
+    }
+}
+
+pub fn get(object: &IWbemClassObject, name: &str) -> Result<VARIANT> {
+    let mut value = VARIANT::default();
+    unsafe { object.Get(&HSTRING::from(name), 0, &mut value, None, None)? };
+    Ok(value)
+}
+
+pub fn text(value: &VARIANT) -> Result<String> {
+    let mut buffer = [0u16; 512];
+    unsafe { VariantToString(value, &mut buffer)? };
+    let end = buffer.iter().position(|&unit| unit == 0).unwrap_or(0);
+    Ok(String::from_utf16_lossy(&buffer[..end]))
+}
+
+/// Calls a method on the first instance of `class` and returns its output, if any.
+pub fn call(
+    services: &IWbemServices,
+    class: &str,
+    method: &str,
+    arguments: &[(&str, VARIANT)],
+) -> Result<Option<IWbemClassObject>> {
+    let instance = first(services, &format!("SELECT * FROM {class}"))?;
+    let path = BSTR::from(text(&get(&instance, "__PATH")?)?);
+    unsafe {
+        let mut definition = None;
+        services.GetObject(
+            &BSTR::from(class),
+            WBEM_GENERIC_FLAG_TYPE(0),
+            None,
+            Some(&mut definition),
+            None,
+        )?;
+        let definition = definition.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+        let mut signature = None;
+        let mut unused = None;
+        definition.GetMethod(&HSTRING::from(method), 0, &mut signature, &mut unused)?;
+        let input = signature
+            .ok_or_else(|| windows::core::Error::from(E_FAIL))?
+            .SpawnInstance(0)?;
+        for (name, value) in arguments {
+            input
+                .cast::<IWbemClassObject>()?
+                .Put(&HSTRING::from(*name), 0, value, 0)?;
+        }
+        let mut output = None;
+        services.ExecMethod(
+            &path,
+            &BSTR::from(method),
+            WBEM_GENERIC_FLAG_TYPE(0),
+            None,
+            &input,
+            Some(&mut output),
+            None,
+        )?;
+        Ok(output)
+    }
+}
+
+/// HP BIOS switches this app may touch. Nothing else in the BIOS is reachable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BiosSwitch {
+    FanAlwaysOn,
+    BatteryExtender,
+}
+
+impl BiosSwitch {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::FanAlwaysOn => "Fan Always On",
+            Self::BatteryExtender => "Adaptive Battery Extender",
+        }
+    }
+
+    pub fn read(self) -> Result<bool> {
+        let services = connect(r"root\HP\InstrumentedBIOS")?;
+        let row = first(
+            &services,
+            &format!(
+                "SELECT * FROM HP_BIOSEnumeration WHERE Name='{}'",
+                self.name()
+            ),
+        )?;
+        Ok(text(&get(&row, "CurrentValue")?)? == "Enable")
+    }
+
+    pub fn write(self, on: bool) -> Result<()> {
+        let services = connect(r"root\HP\InstrumentedBIOS")?;
+        let value = if on { "Enable" } else { "Disable" };
+        let string = |value: &str| VARIANT::from(BSTR::from(value));
+        let output = call(
+            &services,
+            "HP_BIOSSettingInterface",
+            "SetBIOSSetting",
+            &[
+                ("Name", string(self.name())),
+                ("Value", string(value)),
+                // No BIOS setup password.
+                ("Password", string("<utf-16/>")),
+            ],
+        )?
+        .ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+        let code = unsafe { VariantToUInt32(&get(&output, "Return")?)? };
+        if code != 0 {
+            return Err(windows::core::Error::new(
+                E_FAIL,
+                format!("BIOS returned code {code}"),
+            ));
+        }
+        Ok(())
+    }
+}
