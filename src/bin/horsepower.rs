@@ -596,7 +596,9 @@ impl App {
         let mut flags = Vec::new();
         match self.tab {
             Tab::Performance => {
-                ui.strong("HP profile");
+                if !state.profiles.is_empty() {
+                    ui.strong("HP profile");
+                }
                 for &mode in &state.profiles {
                     let selected = state.mode == Some(mode);
                     let mut text = egui::RichText::new(modes::name(mode)).size(17.0);
