@@ -1,13 +1,47 @@
-//! Saved profiles, one text value each under HKCU\Software\HorsePower\Profiles.
+//! Saved profiles, one text value each under
+//! HKLM\SOFTWARE\HorsePower\Profiles\<user SID>. The elevated app applies them
+//! by itself, so they live where only an administrator can write.
 
-use windows::core::{w, Result, HSTRING, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS};
+use windows::core::{Result, BOOL, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{
+    CloseHandle, LocalFree, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, HANDLE, HLOCAL,
+};
+use windows::Win32::Security::{GetTokenInformation, TokenUser, PSID, TOKEN_QUERY, TOKEN_USER};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegEnumValueW, RegSetValueExW, HKEY,
-    HKEY_CURRENT_USER, REG_SZ,
+    HKEY_LOCAL_MACHINE, REG_SZ,
 };
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use crate::settings::{Profile, When};
+
+windows::core::link!("advapi32.dll" "system" fn ConvertSidToStringSidW(sid: PSID, text: *mut PWSTR) -> BOOL);
+
+/// The key for the account this process runs as.
+fn path() -> Result<String> {
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
+        // u64 keeps TOKEN_USER aligned; it and the largest SID fit.
+        let mut buffer = [0u64; 16];
+        let mut length = 0;
+        let read = GetTokenInformation(
+            token,
+            TokenUser,
+            Some(buffer.as_mut_ptr().cast()),
+            std::mem::size_of_val(&buffer) as u32,
+            &mut length,
+        );
+        let _ = CloseHandle(token);
+        read?;
+        let user = &*buffer.as_ptr().cast::<TOKEN_USER>();
+        let mut text = PWSTR::null();
+        ConvertSidToStringSidW(user.User.Sid, &mut text).ok()?;
+        let sid = text.to_string();
+        let _ = LocalFree(Some(HLOCAL(text.0.cast())));
+        Ok(format!(r"SOFTWARE\HorsePower\Profiles\{}", sid?))
+    }
+}
 
 struct Key(HKEY);
 
@@ -19,14 +53,8 @@ impl Drop for Key {
 
 fn key() -> Result<Key> {
     let mut key = HKEY::default();
-    unsafe {
-        RegCreateKeyW(
-            HKEY_CURRENT_USER,
-            w!(r"Software\HorsePower\Profiles"),
-            &mut key,
-        )
-        .ok()?
-    };
+    let path = HSTRING::from(path()?);
+    unsafe { RegCreateKeyW(HKEY_LOCAL_MACHINE, PCWSTR(path.as_ptr()), &mut key).ok()? };
     Ok(Key(key))
 }
 
@@ -50,11 +78,11 @@ pub fn list() -> Result<Vec<Profile>> {
                 Some(&mut data_length),
             )
         };
-        if code == ERROR_NO_MORE_ITEMS {
-            break;
+        if code == ERROR_MORE_DATA {
+            continue; // too long to be one of ours
         }
         if code.is_err() {
-            continue;
+            break; // the end, or an error that the next index would repeat
         }
         let units: Vec<u16> = data[..data_length as usize]
             .chunks_exact(2)
@@ -109,4 +137,16 @@ pub fn delete(name: &str) -> Result<()> {
         return Ok(());
     }
     code.ok()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn profiles_are_machine_wide_and_per_user() {
+        let path = super::path().unwrap();
+        assert!(
+            path.starts_with(r"SOFTWARE\HorsePower\Profiles\S-1-"),
+            "{path}"
+        );
+    }
 }

@@ -1,3 +1,4 @@
 [target.x86_64-pc-windows-msvc]
 # Link the C runtime statically: fewer DLLs for an elevated process to load.
-rustflags = ["-C", "target-feature=+crt-static"]
+# Control Flow Guard: the processes that use it run elevated.
+rustflags = ["-C", "target-feature=+crt-static", "-C", "control-flow-guard"]

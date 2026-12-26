@@ -64,6 +64,11 @@ pub struct Profile {
 }
 
 impl Profile {
+    /// Whether it ever applies without a click.
+    pub fn automatic(&self) -> bool {
+        self.app.is_some() || self.when != When::Manual
+    }
+
     pub fn encode(&self) -> String {
         let mut lines: Vec<String> = self.changes.iter().map(Change::encode).collect();
         match self.when {
@@ -227,6 +232,18 @@ mod tests {
                 changes: vec![Change::Mode(4)],
             };
             assert_eq!(Profile::decode("p".into(), &profile.encode()), profile);
+        }
+    }
+
+    #[test]
+    fn only_bound_profiles_are_automatic() {
+        for (text, automatic) in [
+            ("mode=1", false),
+            ("when=never\napp=..\\a.exe", false),
+            ("when=ac", true),
+            ("app=game.exe", true),
+        ] {
+            assert_eq!(Profile::decode("p".into(), text).automatic(), automatic);
         }
     }
 

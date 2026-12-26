@@ -17,14 +17,20 @@ This is an unofficial personal project. It is not affiliated with, or endorsed b
 | Performance | The HP performance profiles the BIOS reports as supported (with the matching Windows power mode), the BIOS "Fan Always On" switch, the Windows power mode and the Windows power plan |
 | Audio | Default speaker and microphone, volume, mute |
 | Display | Internal panel brightness, HDR, touchpad edge swipes for brightness and volume (Elan and Synaptics drivers) |
-| Battery | Battery health (full-charge capacity against design capacity) and the BIOS "Adaptive Battery Extender" switch |
+| Battery | Battery health (full-charge capacity against design capacity), the BIOS "Adaptive Battery Extender" switch, and a button that opens HP's battery check in myHP |
 | Profiles | Save the current settings under a name, apply or delete them, optionally set one to apply on battery and one when plugged in, and bind any of them to an app (one per exe) so it applies while that app has the focus. The battery extender is not included |
 | Device | Model, product and serial number, BIOS version, system board, processor, Windows, memory, graphics and audio devices, read locally |
-| Support | Diagnostics (HP audio check and operating system check, Windows memory test, HP Support Assistant, HP's hardware diagnostics page), HP warranty and support pages, and privacy links. Pages and tools open through Explorer, so they do not inherit administrator rights |
+| Support | Diagnostics (HP audio check and operating system check, Windows memory test, HP performance tune-up, which deletes temporary files, HP Support Assistant, HP's hardware diagnostics page), HP warranty and support pages, and privacy links. Web pages, Windows settings and Store apps open through Explorer, so they do not inherit administrator rights. HP's two test programs and the Windows memory test need those rights and are started directly. The tune-up also asks for them, but is opened through Explorer so that Windows prompts you first |
 
 The window also shows battery level and power source, and re-reads the settings every few seconds.
 
-Battery, plugged-in and app profiles switch by themselves only while HorsePower is open or minimised. Those switches can write BIOS settings without a click. Leaving an app, or closing HorsePower, puts back the settings its profile overwrote, except ones you changed in HorsePower meanwhile.
+Battery, plugged-in and app profiles switch by themselves. Those switches can write BIOS settings without a click. Leaving an app, or closing HorsePower, puts back the settings its profile overwrote, except ones you changed in HorsePower meanwhile.
+
+With the installed app this also works while the window is closed: the same exe, run as `horsepower.exe --background`, starts when you sign in and has no window. While no saved profile is automatic it only re-reads the profile list every few seconds; otherwise it checks the focused app and power source every second. It switches only while no HorsePower window is open. Opening the window hands over to it: an app profile is put back, and applies again when you return to the app. Closing the window hands back. Without the install, switching needs HorsePower open or minimised.
+
+- Like the window, it reacts to changes of power source: signing in does not by itself apply the battery or plugged-in profile.
+- It shows no errors. A change that fails is not retried until the next switch.
+- If it is ended while an app profile is applied (sign-out, shutdown, reinstall or uninstall), that profile's settings stay.
 
 The Display tab can also dim background windows while HorsePower is running. Restore default sets, on Audio: speakers and microphone unmuted, speaker volume 50%, microphone volume 100%. On Display: brightness 70%, HDR off, touchpad edge swipes on, dimming off.
 
@@ -38,43 +44,59 @@ The Display tab can also dim background windows while HorsePower is running. Res
 
 ## Build
 
-You need Windows and Rust with the MSVC toolchain.
+You need Windows and Rust with the MSVC toolchain. In an ordinary (not administrator) PowerShell, build and print the hash of the app:
 
 ```powershell
 cargo build --release
+(Get-FileHash .\target\release\horsepower.exe -Algorithm SHA256).Hash
 ```
 
 This builds `horsepower.exe` (the app) and `hp-control.exe` (the command-line tool) in `target\release`.
 
 ## Install
 
-In an **administrator** PowerShell, signed in as the account that will use the app, from the project folder:
+In an **administrator** PowerShell, signed in as the account that will use the app, from the project folder, pass in the hash printed after the build:
 
 ```powershell
-.\install.ps1 -Hash (Get-FileHash .\target\release\horsepower.exe).Hash
+powershell -NoProfile -File .\install.ps1 -Hash <hash from the build step>
 ```
 
-The script copies the app to `C:\Program Files\HorsePower`, registers a `HorsePower` scheduled task that runs with highest privileges, and adds a Start menu shortcut that starts that task. The result is written to `install.txt`; check it, because failures are reported there. If PowerShell blocks the script, your execution policy does not allow local scripts.
+Do not compute the hash in the administrator window: that would only compare the file with itself. The script runs in Windows PowerShell, not PowerShell 7.
 
-Rebuilding does not update the installed copy; run the install again.
+The script copies the app to `C:\Program Files\HorsePower`, registers two scheduled tasks that run with highest privileges (`HorsePower` opens the window; `HorsePower Background` runs at your sign-in and is also started right away), and adds a Start menu shortcut that starts the first. The result, including any error, is printed to the console; no log file is written. If PowerShell blocks the script, your execution policy does not allow local scripts.
+
+Rebuilding does not update the installed copy; run the install again. That administrator step is the only prompt: there is deliberately no task that updates the app from the build folder.
+
+Once installed, open HorsePower from its Start menu entry and nothing in normal use asks for administrator, except the HP performance tune-up on the Support tab. Starting `horsepower.exe` itself does ask, and so does a taskbar pin made from the running window, because it points at the exe.
 
 ### Security trade-off
 
-Administrator is needed once to install. After that the app opens **with administrator rights and without a UAC prompt**, and any program running as you can start the task. You give up that prompt for convenience. If you do not want this, skip the install and run `horsepower.exe` directly, which asks for administrator each time.
+Administrator is needed once to install. After that the app opens **with administrator rights and without a UAC prompt**, any program running as you can start the tasks, and an administrator HorsePower process runs whenever you are signed in. You give up that prompt for convenience. If you do not want this, skip the install and run `horsepower.exe` directly, which asks for administrator each time.
 
-What limits the risk: the installed exe is under Program Files; the app takes no arguments and has no networking code; saved profiles are user-writable, so each line is validated and unknown ones are dropped (another program running as you can still edit a profile's known settings, which apply when you click it or, for battery, plugged-in and app profiles, on a power or focus change); DLLs load only from System32 and the app's own folder.
+What limits the risk:
+
+- The installed exe is under Program Files. The only argument the app acts on is `--background`, and it has no networking code. DLLs load only from System32 and the app's own folder.
+- Saved profiles are under `HKLM\SOFTWARE\HorsePower\Profiles\<your SID>`, which ordinary programs cannot write, so they cannot create or edit a profile for the app to apply. They can still cause a saved battery, plugged-in or app profile to apply, for example by running a program with the bound exe name. Each line is still validated and unknown ones are dropped. Other accounts on the PC can read the profiles.
+- Both programs first reset `SystemRoot`, `ProgramFiles` and the other Windows folder variables from what Windows reports, because your own environment settings could otherwise redirect where an elevated process loads COM components from.
+- HP's test programs and the memory test run with administrator rights when you click them, with no prompt. Each is started only if the file really is under Program Files (x86) or System32, with no arguments, in its own folder, and with an environment built from scratch, so your `PATH` entries and variables such as a .NET profiler do not reach it.
+
+**Not defended against:** an account that is already compromised when you build or install. A program running as you can change the source, the install script, the built exe or the printed hash before you use it.
 
 ## Uninstall
 
 In an administrator PowerShell:
 
 ```powershell
-.\install.ps1 -Uninstall
+powershell -NoProfile -File .\install.ps1 -Uninstall
 ```
 
-This removes the task, the shortcut and the installed exe. Saved profiles stay in the registry under `HKCU\Software\HorsePower`.
+This stops the app and removes both tasks, the shortcut and the installed exe. Saved profiles stay in the registry under `HKLM\SOFTWARE\HorsePower`.
+
+Earlier builds saved profiles under `HKCU\Software\HorsePower`, where any of your programs could write them. Those are ignored, not imported: save them again in the Profiles tab.
 
 ## Command line
+
+`hp-control.exe` runs from `target\release`, which any of your programs can write to. Running it, or `verify.ps1`, as administrator therefore gives administrator rights to whatever file is there at that moment. Do it only right after building it yourself, or not at all.
 
 ```powershell
 .\target\release\hp-control.exe status
@@ -108,7 +130,7 @@ Performance uses the Windows "Best performance" mode, Power Saver uses "Best pow
 
 ## Live test
 
-`verify.ps1` records the current profile, switches to another, reads it back after 10 seconds, restores the original and writes `verify.txt`. Run it from an administrator terminal. It changes BIOS settings. It passed on the test laptop on battery (Power Saver, Performance, Power Saver).
+`verify.ps1` records the current profile, switches to another, reads it back after 10 seconds, restores the original and prints the results. Run it from an administrator terminal with `powershell -NoProfile -File .\verify.ps1` (see the warning under Command line). It changes BIOS settings. It passed on the test laptop on battery (Power Saver, Performance, Power Saver).
 
 ## Icon credits
 

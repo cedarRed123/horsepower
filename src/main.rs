@@ -5,10 +5,16 @@ use std::process::ExitCode;
 mod bios;
 #[cfg(windows)]
 mod cache;
+#[cfg(windows)]
+#[allow(dead_code)] // the app uses the rest
+mod environment;
 #[cfg(any(windows, test))]
 mod modes;
 #[cfg(windows)]
 mod platform;
+#[cfg(all(test, windows))]
+#[allow(dead_code)] // only its tests run here
+mod profiles;
 #[cfg(test)]
 #[allow(dead_code)] // only its tests run here
 mod settings;
@@ -99,6 +105,12 @@ fn run_platform(_: Action) -> Result<ExitCode, String> {
 }
 
 fn main() -> ExitCode {
+    // This tool is run elevated too. Before any thread or COM call.
+    #[cfg(windows)]
+    if environment::repair().is_none() {
+        eprintln!("Could not reset the Windows folder variables.");
+        return ExitCode::FAILURE;
+    }
     let args = std::env::args_os()
         .skip(1)
         .map(OsString::into_string)

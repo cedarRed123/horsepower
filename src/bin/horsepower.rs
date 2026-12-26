@@ -11,8 +11,12 @@ mod device;
 mod dim;
 #[path = "../display.rs"]
 mod display;
+#[path = "../environment.rs"]
+mod environment;
 #[path = "../foreground.rs"]
 mod foreground;
+#[path = "../instance.rs"]
+mod instance;
 #[path = "../links.rs"]
 mod links;
 #[allow(dead_code)] // the command-line tool also parses names
@@ -29,6 +33,7 @@ mod winpower;
 #[path = "../wmi.rs"]
 mod wmi;
 
+use std::ffi::OsString;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -44,6 +49,7 @@ use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use wmi::BiosSwitch;
 
 const LOGO: &[u8] = include_bytes!("../../assets/horsepower.png");
+const MYHP: &str = "AD2F1837.myHP_v10z8vjag6ke6";
 const SUPPORT: &[(&str, Target)] = &[
     (
         "Check warranty",
@@ -81,6 +87,11 @@ const DIAGNOSTICS: &[(&str, Target)] = &[
         Target::Page("https://support.hp.com/us-en/help/hp-pc-hardware-diagnostics"),
     ),
     ("Windows memory test", Target::MemoryTest),
+    // Without arguments: its "silentmode" one deletes without a click.
+    (
+        "HP performance tune-up (deletes temporary files)",
+        Target::HpToolViaExplorer("HPPerformanceTuneup"),
+    ),
     (
         "HP Support Assistant",
         Target::App(
@@ -90,10 +101,7 @@ const DIAGNOSTICS: &[(&str, Target)] = &[
     ),
 ];
 const PRIVACY: &[(&str, Target)] = &[
-    (
-        "HP privacy choices (opens myHP)",
-        Target::App("AD2F1837.myHP_v10z8vjag6ke6", "App"),
-    ),
+    ("HP privacy choices (opens myHP)", Target::App(MYHP, "App")),
     (
         "HP Privacy Statement",
         Target::Page("https://www.hp.com/us-en/privacy/privacy.html"),
@@ -109,6 +117,7 @@ const PRIVACY: &[(&str, Target)] = &[
 ];
 const SPATIAL_AUDIO: Target = Target::App("DTSInc.DTSSoundUnbound_t5j2fzbtdg37r", "App");
 const TOUCHPAD_SETTINGS: Target = Target::Page("ms-settings:devices-touchpad");
+const BATTERY_CHECK: Target = Target::AppPage(MYHP, "myhp://pcbatterymanager");
 const POWER_MODES: [modes::Overlay; 3] = [
     modes::Overlay::BestEfficiency,
     modes::Overlay::Balanced,
@@ -310,6 +319,140 @@ fn leave(bios: Option<&bios::Bios>, active: &mut Option<Active>) -> Option<Strin
     apply_all(bios, &active.take()?.before)
 }
 
+fn on_ac() -> Option<bool> {
+    let mut power = SYSTEM_POWER_STATUS::default();
+    unsafe { GetSystemPowerStatus(&mut power) }.ok()?;
+    Some(power.ACLineStatus == 1)
+}
+
+/// Automatic switching, as done by the window or the background process.
+struct Switcher {
+    on_ac: Option<bool>,
+    active: Option<Active>,
+    // An app counts once it has kept the focus for two checks, so Alt+Tab does not flap.
+    seen: Option<String>,
+    focused: Option<String>,
+}
+
+impl Switcher {
+    /// Only later changes of power source count.
+    fn new() -> Self {
+        Self {
+            on_ac: on_ac(),
+            active: None,
+            seen: None,
+            focused: None,
+        }
+    }
+
+    /// What was changed by hand stays after the app loses the focus.
+    fn keep(&mut self, changes: &[Change]) {
+        if let Some(active) = &mut self.active {
+            active
+                .before
+                .retain(|old| !changes.iter().any(|new| new.overwrites(old)));
+        }
+    }
+
+    /// Applies what the focus and power source call for. `true` if it switched.
+    fn tick(
+        &mut self,
+        bios: Option<&bios::Bios>,
+        saved: &[Profile],
+        errors: &mut Vec<String>,
+    ) -> bool {
+        if let Some(app) = foreground::current() {
+            if self.seen.as_ref() == Some(&app) {
+                self.focused = Some(app.clone());
+            }
+            self.seen = Some(app);
+        }
+        let wanted = saved
+            .iter()
+            .find(|p| p.app.is_some() && p.app == self.focused);
+        let mut switched = wanted.map(|p| (&p.name, &p.app, &p.changes))
+            != self
+                .active
+                .as_ref()
+                .map(|a| (&a.profile.name, &a.profile.app, &a.profile.changes));
+        if switched {
+            errors.extend(leave(bios, &mut self.active));
+            if let Some(profile) = wanted {
+                let (entered, error) = enter(bios, profile.clone());
+                self.active = Some(entered);
+                errors.extend(error);
+            }
+        }
+        // Plugging in or unplugging applies that power source's profile.
+        let now = on_ac();
+        if now.is_some() && now != self.on_ac {
+            self.on_ac = now;
+            let power = now.map(When::power);
+            if let Some(profile) = saved.iter().find(|p| Some(p.when) == power) {
+                // Underneath an app profile, so leaving the app keeps the power one.
+                let app = self.active.as_ref().map(|a| a.profile.clone());
+                errors.extend(leave(bios, &mut self.active));
+                errors.extend(apply_all(bios, &profile.changes));
+                if let Some(app) = app {
+                    let (entered, error) = enter(bios, app);
+                    self.active = Some(entered);
+                    errors.extend(error);
+                }
+                switched = true;
+            }
+        }
+        switched
+    }
+}
+
+/// No window: switches profiles while no HorsePower window is open. Without an
+/// automatic profile it only looks at the profile list now and then.
+fn background() {
+    let Some((_only, false)) = instance::Named::create(instance::BACKGROUND) else {
+        return;
+    };
+    let Some(mut switching) = instance::Switching::new() else {
+        return;
+    };
+    if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
+        return;
+    }
+    let mut bios = None;
+    let mut switcher: Option<Switcher> = None;
+    loop {
+        let open = instance::exists(instance::WINDOW);
+        let saved = if open {
+            Vec::new()
+        } else {
+            profiles::list().unwrap_or_default()
+        };
+        let mut pause = Duration::from_secs(1);
+        if saved.iter().any(Profile::automatic) {
+            if switching.acquire() {
+                if bios.is_none() {
+                    bios = bios::Bios::connect().ok();
+                }
+                // Nobody is there to show errors to.
+                switcher.get_or_insert_with(Switcher::new).tick(
+                    bios.as_ref(),
+                    &saved,
+                    &mut Vec::new(),
+                );
+            }
+        } else {
+            // Hand over: put back what an app profile changed, then let go.
+            if let Some(mut done) = switcher.take() {
+                leave(bios.as_ref(), &mut done.active);
+            }
+            switching.release();
+            if !open {
+                pause = Duration::from_secs(5);
+            }
+        }
+        std::thread::sleep(pause);
+    }
+}
+
 /// Hardware calls take a moment, so they stay off the window's thread.
 fn worker(
     commands: Receiver<Vec<Change>>,
@@ -323,70 +466,35 @@ fn worker(
     let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok() };
     let bios = com.ok().and_then(|()| bios::Bios::connect().ok());
     let bios = bios.as_ref();
-    let first = read(bios);
-    let mut on_ac = first.on_ac;
-    send(first, None);
+    send(read(bios), None);
     let mut read_at = Instant::now();
-    let mut active: Option<Active> = None;
-    // An app counts once it has kept the focus for two checks, so Alt+Tab does not flap.
-    let (mut seen, mut focused) = (None, None);
+    // Not ours until the background process has put its own changes back.
+    let mut switching = instance::Switching::new();
+    let mut switcher: Option<Switcher> = None;
     loop {
         let changes = match commands.recv_timeout(Duration::from_secs(1)) {
             Ok(changes) => changes,
             Err(RecvTimeoutError::Timeout) => Vec::new(),
             Err(RecvTimeoutError::Disconnected) => {
-                leave(bios, &mut active);
+                if let Some(switcher) = &mut switcher {
+                    leave(bios, &mut switcher.active);
+                }
                 return;
             }
         };
         let mut errors: Vec<String> = apply_all(bios, &changes).into_iter().collect();
-        // What was changed by hand stays after the app loses the focus.
-        if let Some(active) = &mut active {
-            active
-                .before
-                .retain(|old| !changes.iter().any(|new| new.overwrites(old)));
-        }
-        if let Some(app) = foreground::current() {
-            if seen.as_ref() == Some(&app) {
-                focused = Some(app.clone());
-            }
-            seen = Some(app);
-        }
-        let saved = profiles::list().unwrap_or_default();
-        let wanted = saved.iter().find(|p| p.app.is_some() && p.app == focused);
-        let switch = wanted.map(|p| (&p.name, &p.app, &p.changes))
-            != active
-                .as_ref()
-                .map(|a| (&a.profile.name, &a.profile.app, &a.profile.changes));
-        if switch {
-            errors.extend(leave(bios, &mut active));
-            if let Some(profile) = wanted {
-                let (entered, error) = enter(bios, profile.clone());
-                active = Some(entered);
-                errors.extend(error);
-            }
+        let mut switched = false;
+        if switching.as_mut().is_some_and(|s| s.acquire()) {
+            let switcher = switcher.get_or_insert_with(Switcher::new);
+            switcher.keep(&changes);
+            let saved = profiles::list().unwrap_or_default();
+            switched = switcher.tick(bios, &saved, &mut errors);
         }
         // Re-read every few seconds so changes made elsewhere show up.
-        if changes.is_empty() && !switch && read_at.elapsed() < Duration::from_secs(3) {
+        if changes.is_empty() && !switched && read_at.elapsed() < Duration::from_secs(3) {
             continue;
         }
-        let mut state = read(bios);
-        // Plugging in or unplugging applies that power source's profile.
-        if state.on_ac != on_ac {
-            on_ac = state.on_ac;
-            if let Some(profile) = saved.iter().find(|p| p.when == When::power(on_ac)) {
-                // Underneath an app profile, so leaving the app keeps the power one.
-                let app = active.as_ref().map(|a| a.profile.clone());
-                errors.extend(leave(bios, &mut active));
-                errors.extend(apply_all(bios, &profile.changes));
-                if let Some(app) = app {
-                    let (entered, error) = enter(bios, app);
-                    active = Some(entered);
-                    errors.extend(error);
-                }
-                state = read(bios);
-            }
-        }
+        let state = read(bios);
         read_at = Instant::now();
         send(state, (!errors.is_empty()).then(|| errors.join("\n")));
     }
@@ -613,6 +721,13 @@ impl App {
                     &mut flags,
                 );
                 out.extend(flags.drain(..).map(Change::BatteryExtender));
+                ui.add_space(8.0);
+                link(
+                    ui,
+                    "Run HP's battery check (opens myHP)",
+                    BATTERY_CHECK,
+                    &mut self.error,
+                );
             }
             Tab::Profiles => self.profiles_tab(ui, out),
             Tab::Device => {
@@ -681,7 +796,7 @@ impl App {
         ui.small(
             "One profile can be set for battery and one for plugged in. \
              A profile bound to an app applies while that app has the focus, then the \
-             previous settings return. Switching needs HorsePower open or minimised.",
+             previous settings return. The installed app also switches while this window is closed.",
         );
         ui.add_space(8.0);
         let mut remove = None;
@@ -846,6 +961,20 @@ fn main() -> eframe::Result {
     {
         std::process::exit(1);
     }
+    // Before any thread or COM call.
+    if environment::repair().is_none() {
+        std::process::exit(1);
+    }
+    // The one argument, used by the logon task.
+    if std::env::args_os()
+        .skip(1)
+        .eq([OsString::from("--background")])
+    {
+        background();
+        return Ok(());
+    }
+    // Held until exit, after the worker has put everything back.
+    let _open = instance::Named::create(instance::WINDOW);
     let icon = eframe::icon_data::from_png_bytes(LOGO).unwrap_or_default();
     let header = egui::ColorImage::from_rgba_unmultiplied(
         [icon.width as usize, icon.height as usize],
