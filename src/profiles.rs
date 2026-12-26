@@ -81,14 +81,22 @@ fn write(profile: &Profile) -> Result<()> {
     unsafe { RegSetValueExW(key()?.0, PCWSTR(name.as_ptr()), None, REG_SZ, Some(&bytes)).ok() }
 }
 
-/// Saving with a condition takes it away from whichever profile had it.
+/// Saving with a condition or an app takes it away from whichever profile had it.
 pub fn save(profile: &Profile) -> Result<()> {
-    if profile.when != When::Manual {
-        for mut other in list()? {
-            if other.when == profile.when && other.name != profile.name {
-                other.when = When::Manual;
-                write(&other)?;
-            }
+    for mut other in list()? {
+        if other.name == profile.name {
+            continue;
+        }
+        let when = profile.when != When::Manual && other.when == profile.when;
+        let app = profile.app.is_some() && other.app == profile.app;
+        if when {
+            other.when = When::Manual;
+        }
+        if app {
+            other.app = None;
+        }
+        if when || app {
+            write(&other)?;
         }
     }
     write(profile)

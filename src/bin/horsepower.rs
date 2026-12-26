@@ -5,8 +5,12 @@
 mod audio;
 #[path = "../bios.rs"]
 mod bios;
+#[path = "../dim.rs"]
+mod dim;
 #[path = "../display.rs"]
 mod display;
+#[path = "../foreground.rs"]
+mod foreground;
 #[allow(dead_code)] // the command-line tool also parses names
 #[path = "../modes.rs"]
 mod modes;
@@ -22,7 +26,8 @@ mod winpower;
 mod wmi;
 
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use settings::{Change, Profile, When};
@@ -181,6 +186,25 @@ fn apply_all(bios: Option<&bios::Bios>, changes: &[Change]) -> Option<String> {
     (!failed.is_empty()).then(|| failed.join("\n"))
 }
 
+/// A per-app profile in effect, and what to put back afterwards.
+struct Active {
+    profile: Profile,
+    before: Vec<Change>,
+}
+
+fn enter(bios: Option<&bios::Bios>, profile: Profile) -> (Active, Option<String>) {
+    let state = read(bios);
+    let mut current = state.snapshot();
+    current.extend(state.extender.map(Change::BatteryExtender));
+    let before = settings::overwritten(&current, &profile.changes);
+    let error = apply_all(bios, &profile.changes);
+    (Active { profile, before }, error)
+}
+
+fn leave(bios: Option<&bios::Bios>, active: &mut Option<Active>) -> Option<String> {
+    apply_all(bios, &active.take()?.before)
+}
+
 /// Hardware calls take a moment, so they stay off the window's thread.
 fn worker(
     commands: Receiver<Vec<Change>>,
@@ -193,31 +217,73 @@ fn worker(
     };
     let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok() };
     let bios = com.ok().and_then(|()| bios::Bios::connect().ok());
-    let first = read(bios.as_ref());
+    let bios = bios.as_ref();
+    let first = read(bios);
     let mut on_ac = first.on_ac;
     send(first, None);
+    let mut read_at = Instant::now();
+    let mut active: Option<Active> = None;
+    // An app counts once it has kept the focus for two checks, so Alt+Tab does not flap.
+    let (mut seen, mut focused) = (None, None);
     loop {
-        // Re-read every few seconds so changes made elsewhere show up.
-        let changes = match commands.recv_timeout(Duration::from_secs(3)) {
+        let changes = match commands.recv_timeout(Duration::from_secs(1)) {
             Ok(changes) => changes,
             Err(RecvTimeoutError::Timeout) => Vec::new(),
-            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Disconnected) => {
+                leave(bios, &mut active);
+                return;
+            }
         };
-        let mut error = apply_all(bios.as_ref(), &changes);
-        let mut state = read(bios.as_ref());
+        let mut errors: Vec<String> = apply_all(bios, &changes).into_iter().collect();
+        // What was changed by hand stays after the app loses the focus.
+        if let Some(active) = &mut active {
+            active
+                .before
+                .retain(|old| !changes.iter().any(|new| new.overwrites(old)));
+        }
+        if let Some(app) = foreground::current() {
+            if seen.as_ref() == Some(&app) {
+                focused = Some(app.clone());
+            }
+            seen = Some(app);
+        }
+        let saved = profiles::list().unwrap_or_default();
+        let wanted = saved.iter().find(|p| p.app.is_some() && p.app == focused);
+        let switch = wanted.map(|p| (&p.name, &p.app, &p.changes))
+            != active
+                .as_ref()
+                .map(|a| (&a.profile.name, &a.profile.app, &a.profile.changes));
+        if switch {
+            errors.extend(leave(bios, &mut active));
+            if let Some(profile) = wanted {
+                let (entered, error) = enter(bios, profile.clone());
+                active = Some(entered);
+                errors.extend(error);
+            }
+        }
+        // Re-read every few seconds so changes made elsewhere show up.
+        if changes.is_empty() && !switch && read_at.elapsed() < Duration::from_secs(3) {
+            continue;
+        }
+        let mut state = read(bios);
         // Plugging in or unplugging applies that power source's profile.
         if state.on_ac != on_ac {
             on_ac = state.on_ac;
-            let wanted = profiles::list()
-                .unwrap_or_default()
-                .into_iter()
-                .find(|p| p.when == When::power(on_ac));
-            if let Some(profile) = wanted {
-                error = apply_all(bios.as_ref(), &profile.changes);
-                state = read(bios.as_ref());
+            if let Some(profile) = saved.iter().find(|p| p.when == When::power(on_ac)) {
+                // Underneath an app profile, so leaving the app keeps the power one.
+                let app = active.as_ref().map(|a| a.profile.clone());
+                errors.extend(leave(bios, &mut active));
+                errors.extend(apply_all(bios, &profile.changes));
+                if let Some(app) = app {
+                    let (entered, error) = enter(bios, app);
+                    active = Some(entered);
+                    errors.extend(error);
+                }
+                state = read(bios);
             }
         }
-        send(state, error);
+        read_at = Instant::now();
+        send(state, (!errors.is_empty()).then(|| errors.join("\n")));
     }
 }
 
@@ -239,7 +305,11 @@ struct App {
     tab: Tab,
     name: String,
     when: When,
+    app: Option<String>,
     saved: Vec<Profile>,
+    worker: Option<JoinHandle<()>>,
+    /// Present while background windows are dimmed.
+    dimmer: Option<dim::Dim>,
 }
 
 fn toggle(ui: &mut egui::Ui, label: &str, value: Option<bool>, out: &mut Vec<bool>) {
@@ -344,6 +414,16 @@ impl App {
             Tab::Audio => {
                 audio_section(ui, false, &mut state.speaker, out);
                 audio_section(ui, true, &mut state.mic, out);
+                if ui.button("Restore default").clicked() {
+                    for (mic, endpoint, percent) in
+                        [(false, &state.speaker, 50), (true, &state.mic, 100)]
+                    {
+                        if endpoint.is_some() {
+                            out.push(Change::Mute { mic, muted: false });
+                            out.push(Change::Volume { mic, percent });
+                        }
+                    }
+                }
             }
             Tab::Display => {
                 if let Some(brightness) = &mut state.brightness {
@@ -351,6 +431,16 @@ impl App {
                 }
                 toggle(ui, "HDR", state.hdr, &mut flags);
                 out.extend(flags.drain(..).map(Change::Hdr));
+                let mut dimmed = self.dimmer.is_some();
+                if ui.checkbox(&mut dimmed, "Dim background windows").changed() {
+                    self.dimmer = None;
+                    if dimmed {
+                        match dim::start() {
+                            Ok(dimmer) => self.dimmer = Some(dimmer),
+                            Err(error) => self.error = Some(format!("Could not dim: {error}")),
+                        }
+                    }
+                }
                 ui.add_space(12.0);
                 ui.strong("Touchpad");
                 toggle(
@@ -360,6 +450,13 @@ impl App {
                     &mut flags,
                 );
                 out.extend(flags.drain(..).map(Change::Gestures));
+                ui.add_space(12.0);
+                if ui.button("Restore default").clicked() {
+                    out.extend(state.brightness.map(|_| Change::Brightness(70)));
+                    out.extend(state.hdr.map(|_| Change::Hdr(false)));
+                    out.extend(state.gestures.map(|_| Change::Gestures(true)));
+                    self.dimmer = None;
+                }
             }
             Tab::Battery => {
                 if let Some(health) = state.health {
@@ -390,6 +487,10 @@ impl App {
         });
         let mut save = None;
         ui.horizontal(|ui| {
+            ui.label("While using:");
+            app_picker(ui, "new app", &mut self.app);
+        });
+        ui.horizontal(|ui| {
             ui.label("Use it:");
             when_picker(ui, "new", &mut self.when);
             let name = self.name.trim().to_owned();
@@ -401,6 +502,7 @@ impl App {
                     save = Some(Profile {
                         name,
                         when: self.when,
+                        app: self.app.take(),
                         changes: state.snapshot(),
                     });
                     self.name.clear();
@@ -410,7 +512,8 @@ impl App {
         });
         ui.small(
             "One profile can be set for battery and one for plugged in. \
-             They switch by themselves while HorsePower is open or minimised.",
+             A profile bound to an app applies while that app has the focus, then the \
+             previous settings return. Switching needs HorsePower open or minimised.",
         );
         ui.add_space(8.0);
         let mut remove = None;
@@ -432,6 +535,18 @@ impl App {
                 }
                 ui.label(&profile.name);
             });
+            ui.horizontal(|ui| {
+                ui.label("While using:");
+                let mut app = profile.app.clone();
+                app_picker(ui, &profile.name, &mut app);
+                if app != profile.app {
+                    save = Some(Profile {
+                        app,
+                        ..profile.clone()
+                    });
+                }
+            });
+            ui.add_space(6.0);
         }
         let result = match (save, remove) {
             (Some(profile), _) => profiles::save(&profile),
@@ -456,7 +571,29 @@ fn when_picker(ui: &mut egui::Ui, id: &str, when: &mut When) {
         });
 }
 
+/// The apps are listed only while the list is open.
+fn app_picker(ui: &mut egui::Ui, id: &str, app: &mut Option<String>) {
+    egui::ComboBox::from_id_salt(("app", id))
+        .width(220.0)
+        .truncate()
+        .selected_text(app.as_deref().unwrap_or("No app"))
+        .show_ui(ui, |ui| {
+            ui.selectable_value(app, None, "No app");
+            for name in foreground::windowed() {
+                ui.selectable_value(app, Some(name.clone()), name);
+            }
+        });
+}
+
 impl eframe::App for App {
+    /// Closing waits for the worker to put back what an app profile changed.
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.commands = channel().0;
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         // Do not overwrite a slider while it is being dragged.
         if !ui.input(|i| i.pointer.any_down()) {
@@ -556,7 +693,7 @@ fn main() -> eframe::Result {
             let (commands, command_queue) = channel();
             let (state_sender, states) = channel();
             let window = context.egui_ctx.clone();
-            std::thread::spawn(move || worker(command_queue, state_sender, window));
+            let worker = std::thread::spawn(move || worker(command_queue, state_sender, window));
             Ok(Box::new(App {
                 commands,
                 states,
@@ -566,7 +703,10 @@ fn main() -> eframe::Result {
                 tab: Tab::Performance,
                 name: String::new(),
                 when: When::Manual,
+                app: None,
                 saved: profiles::list().unwrap_or_default(),
+                worker: Some(worker),
+                dimmer: None,
             }))
         }),
     )

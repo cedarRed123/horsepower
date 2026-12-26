@@ -18,15 +18,17 @@ This is an unofficial personal project. It is not affiliated with, or endorsed b
 | Audio | Default speaker and microphone, volume, mute |
 | Display | Internal panel brightness, HDR, touchpad edge swipes for brightness and volume (Elan and Synaptics drivers) |
 | Battery | Battery health (full-charge capacity against design capacity) and the BIOS "Adaptive Battery Extender" switch |
-| Profiles | Save the current settings under a name, apply or delete them, and optionally set one to apply on battery and one when plugged in. The battery extender is not included |
+| Profiles | Save the current settings under a name, apply or delete them, optionally set one to apply on battery and one when plugged in, and bind any of them to an app (one per exe) so it applies while that app has the focus. The battery extender is not included |
 
 The window also shows battery level and power source, and re-reads the settings every few seconds.
 
-The battery and plugged-in profiles switch by themselves only while HorsePower is open or minimised. That switch can write BIOS settings without a click.
+Battery, plugged-in and app profiles switch by themselves only while HorsePower is open or minimised. Those switches can write BIOS settings without a click. Leaving an app, or closing HorsePower, puts back the settings its profile overwrote, except ones you changed in HorsePower meanwhile.
+
+The Display tab can also dim background windows while HorsePower is running. Restore default sets, on Audio: speakers and microphone unmuted, speaker volume 50%, microphone volume 100%. On Display: brightness 70%, HDR off, touchpad edge swipes on, dimming off.
 
 ## Limits
 
-- Not covered from myHP: the 80% charge limit, mic noise reduction, mic mode, focus mode and per-application audio/display profiles.
+- Not covered from myHP: the 80% charge limit, mic noise reduction, mic mode, speaker swap and per-application audio/display profiles as separate lists (a HorsePower profile can be bound to an app instead).
 - The only BIOS things it writes are the performance profile, "Fan Always On" and "Adaptive Battery Extender".
 - The two BIOS switches are written with an empty setup password, so they will fail if a BIOS setup password is set.
 - Changing profile does not update myHP's saved records, so myHP can show an older selection.
@@ -58,7 +60,7 @@ Rebuilding does not update the installed copy; run the install again.
 
 Administrator is needed once to install. After that the app opens **with administrator rights and without a UAC prompt**, and any program running as you can start the task. You give up that prompt for convenience. If you do not want this, skip the install and run `horsepower.exe` directly, which asks for administrator each time.
 
-What limits the risk: the installed exe is under Program Files; the app takes no arguments and has no networking code; saved profiles are user-writable, so each line is validated and unknown ones are dropped (another program running as you can still edit a profile's known settings, which apply when you click it or, for battery and plugged-in profiles, on a power change); DLLs load only from System32 and the app's own folder.
+What limits the risk: the installed exe is under Program Files; the app takes no arguments and has no networking code; saved profiles are user-writable, so each line is validated and unknown ones are dropped (another program running as you can still edit a profile's known settings, which apply when you click it or, for battery, plugged-in and app profiles, on a power or focus change); DLLs load only from System32 and the app's own folder.
 
 ## Uninstall
 

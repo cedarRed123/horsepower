@@ -58,6 +58,8 @@ impl When {
 pub struct Profile {
     pub name: String,
     pub when: When,
+    /// Exe name; the profile applies while that app has the focus. One per exe.
+    pub app: Option<String>,
     pub changes: Vec<Change>,
 }
 
@@ -69,6 +71,7 @@ impl Profile {
             When::OnBattery => lines.push("when=battery".to_owned()),
             When::PluggedIn => lines.push("when=ac".to_owned()),
         }
+        lines.extend(self.app.iter().map(|app| format!("app={app}")));
         lines.join("\n")
     }
 
@@ -84,9 +87,33 @@ impl Profile {
         Self {
             name,
             when,
+            app: text
+                .lines()
+                .find_map(|line| line.strip_prefix("app=").and_then(app_name)),
             changes: text.lines().filter_map(Change::decode).collect(),
         }
     }
+}
+
+/// A bare exe name, lower-cased. HorsePower itself can never be bound.
+pub fn app_name(value: &str) -> Option<String> {
+    let name = value.to_lowercase();
+    let plain = |c: char| !c.is_control() && !r#"\/:*?"<>|"#.contains(c);
+    (name.len() > 4
+        && name.len() <= 100
+        && name.ends_with(".exe")
+        && name.chars().all(plain)
+        && name != "horsepower.exe")
+        .then_some(name)
+}
+
+/// The entries of `current` that applying `touched` would overwrite.
+pub fn overwritten(current: &[Change], touched: &[Change]) -> Vec<Change> {
+    current
+        .iter()
+        .filter(|c| touched.iter().any(|t| t.overwrites(c)))
+        .cloned()
+        .collect()
 }
 
 fn flag(value: &str) -> Option<bool> {
@@ -102,6 +129,17 @@ fn percent(value: &str) -> Option<u8> {
 }
 
 impl Change {
+    /// Same setting, or the HP mode, which also moves the Windows power mode.
+    pub fn overwrites(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Device { mic: a, .. }, Self::Device { mic: b, .. })
+            | (Self::Volume { mic: a, .. }, Self::Volume { mic: b, .. })
+            | (Self::Mute { mic: a, .. }, Self::Mute { mic: b, .. }) => a == b,
+            (Self::Mode(_), Self::PowerMode(_)) => true,
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other),
+        }
+    }
+
     pub fn encode(&self) -> String {
         let side = |mic: &bool| if *mic { "mic" } else { "speaker" };
         match self {
@@ -185,10 +223,53 @@ mod tests {
             let profile = Profile {
                 name: "p".into(),
                 when,
+                app: Some("game.exe".into()),
                 changes: vec![Change::Mode(4)],
             };
             assert_eq!(Profile::decode("p".into(), &profile.encode()), profile);
         }
+    }
+
+    #[test]
+    fn validates_app_names() {
+        assert_eq!(
+            app_name("My Game (x64).EXE"),
+            Some("my game (x64).exe".into())
+        );
+        let long = format!("{}.exe", "a".repeat(100));
+        for bad in [
+            "",
+            ".exe",
+            "cmd",
+            r"c:\x\a.exe",
+            "../a.exe",
+            "a\u{0}.exe",
+            "HorsePower.exe",
+            &long,
+        ] {
+            assert_eq!(app_name(bad), None, "{bad}");
+        }
+        let decoded = Profile::decode("p".into(), "app=..\\a.exe\nmode=1");
+        assert_eq!(
+            (decoded.app, decoded.changes),
+            (None, vec![Change::Mode(1)])
+        );
+    }
+
+    #[test]
+    fn restores_only_what_a_profile_overwrites() {
+        let volume = |mic, percent| Change::Volume { mic, percent };
+        let current = [
+            Change::Mode(1),
+            Change::PowerMode(1),
+            volume(false, 30),
+            volume(true, 80),
+            Change::Hdr(false),
+        ];
+        assert_eq!(
+            overwritten(&current, &[Change::Mode(0), volume(true, 10)]),
+            [Change::Mode(1), Change::PowerMode(1), volume(true, 80)]
+        );
     }
 
     #[test]
