@@ -107,3 +107,7 @@ Performance uses the Windows "Best performance" mode, Power Saver uses "Best pow
 ## Live test
 
 `verify.ps1` records the current profile, switches to another, reads it back after 10 seconds, restores the original and writes `verify.txt`. Run it from an administrator terminal. It changes BIOS settings. It passed on the test laptop on battery (Power Saver, Performance, Power Saver).
+
+## Icon credits
+
+The "hp" circle paths are from Wikimedia Commons "HP logo 2012.svg" (public domain, HP trademark). The gear is from the Rust logo by the Rust Foundation ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), Rust trademark), recoloured and with the "R" removed. HorsePower is not affiliated with or endorsed by HP or the Rust Foundation.
