@@ -46,7 +46,9 @@ fn memory(services: &IWbemServices) -> Vec<(String, String)> {
         let mut parts = vec![gigabytes(bytes)];
         parts.extend(field(row, "Manufacturer"));
         parts.extend(field(row, "Speed").map(|speed| format!("{speed} MHz")));
-        modules.push((format!("Module {}", index + 1), parts.join(" ")));
+        let slot = field(row, "DeviceLocator").map(|slot| format!(" ({slot})"));
+        let label = format!("Module {}{}", index + 1, slot.unwrap_or_default());
+        modules.push((label, parts.join(" ")));
     }
     if total > 0 {
         modules.insert(0, ("Installed".to_owned(), gigabytes(total)));
@@ -75,15 +77,43 @@ fn graphics(services: &IWbemServices) -> Vec<(String, String)> {
 }
 
 fn audio(services: &IWbemServices) -> Vec<(String, String)> {
-    let query = "SELECT * FROM Win32_PnPSignedDriver WHERE DeviceClass='MEDIA'";
-    wmi::all(services, query)
-        .unwrap_or_default()
+    let all = |query| wmi::all(services, query).unwrap_or_default();
+    // Windows' code for a device that was turned off.
+    let query =
+        "SELECT * FROM Win32_PnPEntity WHERE PNPClass='MEDIA' AND ConfigManagerErrorCode=22";
+    let disabled: Vec<_> = all(query)
+        .iter()
+        .filter_map(|row| field(row, "DeviceID"))
+        .collect();
+    all("SELECT * FROM Win32_PnPSignedDriver WHERE DeviceClass='MEDIA'")
         .iter()
         .filter_map(|row| {
             let version = field(row, "DriverVersion").unwrap_or_default();
-            Some((field(row, "DeviceName")?, format!("driver {version}")))
+            let off = field(row, "DeviceID").is_some_and(|id| disabled.contains(&id));
+            let state = if off { "disabled" } else { "enabled" };
+            Some((
+                field(row, "DeviceName")?,
+                format!("{state}, driver {version}"),
+            ))
         })
         .collect()
+}
+
+fn hp_bios_preferences() -> Vec<(String, String)> {
+    let Ok(services) = wmi::connect(r"root\HP\InstrumentedBIOS") else {
+        return Vec::new();
+    };
+    let mut settings: Vec<_> = rows(&services, "HP_BIOSEnumeration")
+        .iter()
+        .filter_map(|row| {
+            let name = field(row, "Name")?;
+            let value = field(row, "CurrentValue")?;
+            Some((name, value))
+        })
+        .collect();
+    settings.sort_unstable();
+    settings.dedup();
+    settings
 }
 
 /// Slow (a second or two), so call it off the window's thread.
@@ -113,6 +143,7 @@ pub fn read() -> Vec<Section> {
         ("Memory", memory(&services)),
         ("Graphics", graphics(&services)),
         ("Audio devices", audio(&services)),
+        ("HP BIOS settings (read-only)", hp_bios_preferences()),
     ]
     .into_iter()
     .filter(|(_, rows)| !rows.is_empty())

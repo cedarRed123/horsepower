@@ -1,6 +1,8 @@
 //! HP BIOS performance profile over `root\wmi`, plus the matching Windows power mode.
 //! Protocol as implemented by myHP's HP.SystemControl assemblies. Needs administrator.
 
+use std::cell::RefCell;
+
 use windows::core::{w, Result, BSTR, GUID, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL};
 use windows::Win32::System::Com::{
@@ -31,31 +33,46 @@ const BATTERY: u32 = 0x07;
 pub struct Battery {
     pub design_capacity: u16,
     pub full_capacity: u16,
+    pub remaining_capacity: u16,
     pub cycles: u16,
     pub celsius: u16,
     pub millivolts: u16,
+    /// Negative while discharging.
+    pub milliamps: i16,
+    pub design_millivolts: u16,
     pub serial: String,
+    pub manufacturer: String,
+    /// HP's part label number.
+    pub ct: String,
 }
 
 impl Battery {
     #[allow(dead_code)]
     fn parse(data: &[u8]) -> Option<Self> {
         let word = |at: usize| Some(u16::from_le_bytes([*data.get(at)?, *data.get(at + 1)?]));
-        let serial = data.get(0x1C..0x2C)?;
+        let text = |range| {
+            let bytes: &[u8] = data.get(range)?;
+            let bytes = bytes.iter().take_while(|&&byte| byte != 0);
+            let text: String = bytes
+                .filter(|byte| (b' '..=b'~').contains(byte))
+                .map(|&byte| char::from(byte))
+                .collect();
+            Some(text.trim().to_owned())
+        };
         let celsius = word(0x0A)?;
         Some(Self {
             design_capacity: word(0x00)?,
             full_capacity: word(0x02)?,
+            remaining_capacity: word(0x04)?,
             cycles: word(0x08)?,
             // myHP discards readings above 200 as bogus.
             celsius: (celsius <= 200).then_some(celsius)?,
             millivolts: word(0x0C)?,
-            serial: serial
-                .iter()
-                .take_while(|&&byte| byte != 0)
-                .filter(|byte| byte.is_ascii_graphic())
-                .map(|&byte| char::from(byte))
-                .collect(),
+            milliamps: word(0x0E)? as i16,
+            design_millivolts: word(0x10)?,
+            serial: text(0x1C..0x2C)?,
+            manufacturer: text(0x2C..0x3E)?,
+            ct: text(0x3E..0x4E)?,
         })
     }
 }
@@ -66,7 +83,7 @@ windows::core::link!("powrprof.dll" "system" fn PowerSetUserConfiguredACPowerMod
 windows::core::link!("powrprof.dll" "system" fn PowerSetUserConfiguredDCPowerMode(mode: *const GUID) -> u32);
 
 pub struct Bios {
-    services: IWbemServices,
+    services: RefCell<IWbemServices>,
     instance: BSTR,
 }
 
@@ -122,7 +139,7 @@ impl Bios {
             row.Get(w!("__PATH"), 0, &mut path, None, None)?;
             Ok(Self {
                 instance: string(&path)?,
-                services,
+                services: RefCell::new(services),
             })
         }
     }
@@ -130,7 +147,7 @@ impl Bios {
     fn class(&self, name: &str) -> Result<IWbemClassObject> {
         let mut object = None;
         unsafe {
-            self.services.GetObject(
+            self.services.borrow().GetObject(
                 &BSTR::from(name),
                 WBEM_GENERIC_FLAG_TYPE(0),
                 None,
@@ -145,7 +162,12 @@ impl Bios {
     fn call(&self, command: u32, kind: u32, input: &[u8], output: usize) -> Result<Vec<u8>> {
         let method = format!("hpqBIOSInt{output}");
         unsafe {
-            let data = self.class("hpqBDataIn")?.SpawnInstance(0)?;
+            let class = self.class("hpqBDataIn").or_else(|_| {
+                // The connection ends when Windows restarts its WMI service.
+                self.services.replace(Self::open()?.services.into_inner());
+                self.class("hpqBDataIn")
+            })?;
+            let data = class.SpawnInstance(0)?;
             put(&data, "Sign", &bytes(b"SECU")?)?;
             put(&data, "Command", &VARIANT::from(command as i32))?;
             put(&data, "CommandType", &VARIANT::from(kind as i32))?;
@@ -166,7 +188,7 @@ impl Bios {
             put(&arguments, "InData", &VARIANT::from(data))?;
 
             let mut reply = None;
-            self.services.ExecMethod(
+            self.services.borrow().ExecMethod(
                 &self.instance,
                 &BSTR::from(method.as_str()),
                 WBEM_GENERIC_FLAG_TYPE(0),
@@ -266,9 +288,13 @@ fn check(code: u32) -> Result<()> {
     windows::Win32::Foundation::WIN32_ERROR(code).ok()
 }
 
-/// The Windows power mode for the current power source.
+/// Whether the PC is plugged in, and the Windows power mode for that source.
 pub fn power_mode() -> Result<(bool, Overlay)> {
     let ac = on_ac()?;
+    Ok((ac, power_mode_for(ac)?))
+}
+
+pub fn power_mode_for(ac: bool) -> Result<Overlay> {
     let mut guid = GUID::zeroed();
     check(unsafe {
         if ac {
@@ -283,13 +309,18 @@ pub fn power_mode() -> Result<(bool, Overlay)> {
         0 => Overlay::Balanced,
         other => Overlay::Other(other),
     };
-    Ok((ac, overlay))
+    Ok(overlay)
 }
 
 pub fn set_power_mode(overlay: Overlay) -> Result<()> {
+    set_power_mode_for(on_ac()?, overlay)
+}
+
+/// Windows keeps one power mode for plugged in and one for battery.
+pub fn set_power_mode_for(ac: bool, overlay: Overlay) -> Result<()> {
     let guid = GUID::from_u128(overlay.guid());
     check(unsafe {
-        if on_ac()? {
+        if ac {
             PowerSetUserConfiguredACPowerMode(&guid)
         } else {
             PowerSetUserConfiguredDCPowerMode(&guid)
@@ -302,4 +333,48 @@ fn string(value: &VARIANT) -> Result<BSTR> {
     unsafe { VariantToString(value, &mut buffer)? };
     let end = buffer.iter().position(|&unit| unit == 0).unwrap_or(0);
     Ok(BSTR::from(String::from_utf16_lossy(&buffer[..end])))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Battery;
+
+    #[test]
+    fn reads_the_battery_block() {
+        let mut data = vec![0u8; 128];
+        let words = [
+            7170u16,
+            6400,
+            2412,
+            0,
+            304,
+            37,
+            11055,
+            -850i16 as u16,
+            11580,
+        ];
+        for (at, word) in words.iter().enumerate() {
+            data[at * 2..at * 2 + 2].copy_from_slice(&word.to_le_bytes());
+        }
+        data[0x1C..0x2C].copy_from_slice(b"0123456789ABCDEF");
+        data[0x2C..0x30].copy_from_slice(b"ACME");
+        data[0x3E..0x44].copy_from_slice(b"CT 1\x01 ");
+        let expected = Battery {
+            design_capacity: 7170,
+            full_capacity: 6400,
+            remaining_capacity: 2412,
+            cycles: 304,
+            celsius: 37,
+            millivolts: 11055,
+            milliamps: -850,
+            design_millivolts: 11580,
+            serial: "0123456789ABCDEF".to_owned(),
+            manufacturer: "ACME".to_owned(),
+            ct: "CT 1".to_owned(),
+        };
+        assert_eq!(Battery::parse(&data), Some(expected));
+        data[0x0A] = 201;
+        assert_eq!(Battery::parse(&data), None);
+        assert_eq!(Battery::parse(&data[..0x40]), None);
+    }
 }

@@ -16,6 +16,18 @@ pub enum Change {
         mic: bool,
         muted: bool,
     },
+    /// A DTS sound preset of the speakers.
+    Preset(u8),
+    /// The equaliser of the current preset. DTS keeps it with the preset, so it is
+    /// not part of a profile.
+    Equaliser {
+        preset: u8,
+        on: bool,
+        gains: [i8; 10],
+    },
+    SpeakerSwap(bool),
+    /// The microphone's noise reduction: 0 off, 2 for one speaker, 3 for several.
+    Noise(u8),
     Brightness(u8),
     Hdr(bool),
     Gestures(bool),
@@ -70,7 +82,7 @@ impl Profile {
     }
 
     pub fn encode(&self) -> String {
-        let mut lines: Vec<String> = self.changes.iter().map(Change::encode).collect();
+        let mut lines: Vec<String> = self.changes.iter().filter_map(Change::encode).collect();
         match self.when {
             When::Manual => {}
             When::OnBattery => lines.push("when=battery".to_owned()),
@@ -152,12 +164,19 @@ impl Change {
         self.overwrites(other)
             || match (self, other) {
                 (Self::Plan(_), Self::PowerMode(_) | Self::Brightness(_)) => true,
-                (
-                    Self::Device { mic: a, .. },
-                    Self::Volume { mic: b, .. } | Self::Mute { mic: b, .. },
-                ) => a == b,
+                (Self::Device { mic, .. }, other) => other.of_device() == Some(*mic),
                 _ => false,
             }
+    }
+
+    /// For what each audio device keeps for itself: whether it is a microphone.
+    pub fn of_device(&self) -> Option<bool> {
+        match self {
+            Self::Volume { mic, .. } | Self::Mute { mic, .. } => Some(*mic),
+            Self::Preset(_) | Self::Equaliser { .. } => Some(false),
+            Self::Noise(_) => Some(true),
+            _ => None,
+        }
     }
 
     /// Whether it is one of the BIOS switches.
@@ -165,13 +184,17 @@ impl Change {
         matches!(self, Self::FanAlwaysOn(_) | Self::BatteryExtender(_))
     }
 
-    pub fn encode(&self) -> String {
+    /// Its line in a saved profile.
+    pub fn encode(&self) -> Option<String> {
         let side = |mic: &bool| if *mic { "mic" } else { "speaker" };
-        match self {
+        Some(match self {
+            Self::Equaliser { .. } | Self::SpeakerSwap(_) => return None,
             Self::Mode(mode) => format!("mode={mode}"),
             Self::Device { mic, id } => format!("{}.device={id}", side(mic)),
             Self::Volume { mic, percent } => format!("{}.volume={percent}", side(mic)),
             Self::Mute { mic, muted } => format!("{}.mute={}", side(mic), u8::from(*muted)),
+            Self::Preset(preset) => format!("speaker.preset={preset}"),
+            Self::Noise(mode) => format!("mic.noise={mode}"),
             Self::Brightness(percent) => format!("brightness={percent}"),
             Self::Hdr(on) => format!("hdr={}", u8::from(*on)),
             Self::Gestures(on) => format!("gestures={}", u8::from(*on)),
@@ -179,7 +202,7 @@ impl Change {
             Self::BatteryExtender(on) => format!("extender={}", u8::from(*on)),
             Self::Plan(plan) => format!("plan={plan:032x}"),
             Self::PowerMode(level) => format!("powermode={level}"),
-        }
+        })
     }
 
     /// Anything unexpected is dropped.
@@ -192,6 +215,11 @@ impl Change {
             }),
             "volume" => percent(value).map(|percent| Self::Volume { mic, percent }),
             "mute" => flag(value).map(|muted| Self::Mute { mic, muted }),
+            "preset" if !mic => value.parse().ok().filter(|p| *p <= 5).map(Self::Preset),
+            "noise" if mic => {
+                let mode = value.parse().ok();
+                mode.filter(|m| matches!(m, 0 | 2 | 3)).map(Self::Noise)
+            }
             _ => None,
         };
         match key.split_once('.') {
@@ -233,12 +261,17 @@ mod tests {
                 mic: true,
                 muted: true,
             },
+            Change::Preset(5),
+            Change::Noise(3),
             Change::Hdr(false),
             Change::FanAlwaysOn(true),
             Change::Plan(0x381b4222_f694_41f0_9685_ff5bb260df2e),
             Change::PowerMode(2),
         ] {
-            assert_eq!(Change::decode(&change.encode()), Some(change));
+            assert_eq!(
+                change.encode().and_then(|line| Change::decode(&line)),
+                Some(change)
+            );
         }
     }
 
@@ -301,6 +334,7 @@ mod tests {
             Change::PowerMode(1),
             volume(false, 30),
             volume(true, 80),
+            Change::Preset(0),
             Change::Hdr(false),
         ];
         assert_eq!(
@@ -316,7 +350,10 @@ mod tests {
             mic: false,
             id: "a".into(),
         };
-        assert_eq!(altered(&current, &[speaker]), [volume(false, 30)]);
+        assert_eq!(
+            altered(&current, &[speaker]),
+            [volume(false, 30), Change::Preset(0)]
+        );
     }
 
     #[test]
@@ -326,6 +363,10 @@ mod tests {
             "brightness=101",
             "hdr=yes",
             "speaker.volume=-1",
+            "speaker.preset=6",
+            "mic.preset=1",
+            "mic.noise=1",
+            "speaker.noise=2",
             "Secure Boot=0",
             "x.y=1",
             "",

@@ -10,37 +10,42 @@ This is an unofficial personal project. It is not affiliated with, or endorsed b
 
 ## What it does
 
-`horsepower.exe` is one window with seven tabs. A control is hidden when its value cannot be read on the PC.
+`horsepower.exe` is one window: a start page with the battery state and a tile for each of the seven pages below. A control is hidden when its value cannot be read on the PC.
 
-| Tab | Controls |
+| Page | Controls |
 |---|---|
-| Performance | The HP performance profiles the BIOS reports as supported (with the matching Windows power mode), the BIOS "Fan Always On" switch, the Windows power mode and the Windows power plan |
-| Audio | Default speaker and microphone, volume, mute |
-| Display | Internal panel brightness, HDR, touchpad edge swipes for brightness and volume (Elan and Synaptics drivers) |
-| Battery | Battery health (full-charge capacity against design capacity), the BIOS "Adaptive Battery Extender" switch, and a button that opens HP's battery check in myHP |
-| Profiles | Save the current settings under a name, apply or delete them, optionally set one to apply on battery and one when plugged in, and bind any of them to an app (one per exe) so it applies while that app has the focus. The battery extender is not included |
-| Device | Model, product and serial number, BIOS version, system board, processor, Windows, memory, graphics and audio devices, read locally |
-| Support | Diagnostics (HP audio check and operating system check, Windows memory test, HP performance tune-up, which deletes temporary files, HP Support Assistant, HP's hardware diagnostics page), HP warranty and support pages, and privacy links. Web pages, Windows settings and Store apps open through Explorer, so they do not inherit administrator rights. HP's two test programs and the Windows memory test need those rights and are started directly. The tune-up also asks for them, but is opened through Explorer so that Windows prompts you first |
+| Performance | The HP performance profiles the BIOS reports as supported (with the matching Windows power mode), the BIOS "Fan Always On" switch, the Windows power mode and the Windows power plan. A notice with a link to Windows settings shows while energy saver is on |
+| Audio | Default speaker and microphone, volume, mute. Noise reduction for the microphone, with the mic mode (Conference or Personal) while it is on, where the Realtek audio service offers it. For outputs that DTS processes (on the test laptop, the Realtek ones): the sound preset (Music, Movie, Voice; with headphones also Strategy, RPG, Shooter) and a ten-band equalizer. Under "Advanced audio settings", Speaker Swap, on HP laptops whose Realtek speaker driver answers for it |
+| Display | Internal panel brightness, HDR, touchpad edge swipes for brightness and volume (Elan and Synaptics drivers), and brightness and contrast on compatible external monitors |
+| Battery | Battery health (full-charge capacity against design capacity), temperature, charge cycles, capacities, voltage, current, manufacturer, serial and CT number, the BIOS "Adaptive Battery Extender" switch and its status, and a button that opens HP's battery check in myHP |
+| Profiles | Save the current settings under a name, apply or delete them, optionally set one to apply on battery and one when plugged in, and bind any of them to an app (one per exe) so it applies while that app has the focus. The sound preset and noise reduction are included. The battery extender and Speaker Swap are not, and neither is the equalizer, because DTS keeps one with each sound preset |
+| Device | Model, product and serial number, BIOS version, system board, processor, Windows, memory, graphics and audio devices, and HP BIOS enumerated settings, read locally |
+| Support | Diagnostics (HP audio check and operating system check, Windows memory test, HP performance tune-up, which deletes temporary files, HP Support Assistant, the Store page of HP Presence Video, HP's hardware diagnostics page), HP warranty and support pages, and privacy links. Web pages, Windows settings and Store apps open through Explorer, so they do not inherit administrator rights. HP's two test programs and the Windows memory test need those rights and are started directly. The tune-up also asks for them, but is opened through Explorer so that Windows prompts you first |
 
-The window also shows battery level and power source, and re-reads the settings every few seconds. The two BIOS switches are slow to read, so those are only read when it starts, when one is changed here and when a profile applies.
+The window also shows battery level and power source, and re-reads the settings every few seconds. The two BIOS switches are slow to read, so those are only read when it starts, when one is changed here and when a profile applies. The sound preset and equalizer are also read only then, or when the output changes, so a change made to them in myHP meanwhile does not show until then. Opening HorsePower again brings the open window to the front.
 
-Battery, plugged-in and app profiles switch by themselves. Those switches can write BIOS settings without a click. Leaving an app, or closing HorsePower, puts back the settings its profile overwrote, except ones you changed in HorsePower meanwhile.
+Battery, plugged-in and app profiles switch by themselves. Those switches can write BIOS settings without a click. Leaving an app, or closing HorsePower, puts back the settings its profile overwrote, except ones you changed in HorsePower meanwhile. Windows keeps a separate power mode for battery and for plugged in, and each audio device keeps its own volume; those are put back where they came from. If a profile's speaker or microphone is not connected, its volume and mute are skipped.
 
 With the installed app this also works while the window is closed: the same exe, run as `horsepower.exe --background`, starts when you sign in and has no window. While no saved profile is automatic it only re-reads the profile list every few seconds; otherwise it checks the focused app and power source every second. It switches only while no HorsePower window is open. Opening the window hands over to it: an app profile is put back, and applies again when you return to the app. Closing the window hands back. Without the install, switching needs HorsePower open or minimised.
 
 - Like the window, it reacts to changes of power source: signing in does not by itself apply the battery or plugged-in profile.
 - It shows no errors. A change that fails is not retried until the next switch.
+- Another program that also changes the power plan when the charger is connected or removed can override the profile. Each plan keeps its own screen brightness, so the brightness changes with it.
 - If it is ended while an app profile is applied (sign-out, shutdown, reinstall or uninstall), that profile's settings stay.
 
-The Display tab can also dim background windows while HorsePower is running. Restore default sets, on Audio: speakers and microphone unmuted, speaker volume 50%, microphone volume 100%. On Display: brightness 70%, HDR off, touchpad edge swipes on, dimming off.
+The Display tab can also dim background windows while HorsePower is running. Restore default sets, on Audio: speakers and microphone unmuted, speaker volume 50%, microphone volume 100%, noise reduction on in Conference mode, every equalizer flat and off, and the Music preset. On Display: brightness 70%, HDR off, touchpad edge swipes on, dimming off.
 
 ## Limits
 
-- Not covered from myHP: the 80% charge limit (the test laptop's BIOS does not offer it), mic noise reduction, mic mode, speaker swap and per-application audio/display profiles as separate lists (a HorsePower profile can be bound to an app instead).
+- HP Thermal Control 1.11.62.0 and HorsePower use the same HP BIOS thermal profile command (76). HorsePower enumerates the profiles advertised by firmware and reads the selection back. The older HP CoolSense motion-sensor feature uses a separate command (44) and has no control here.
+- External monitor brightness and contrast use Windows DDC/CI when the display advertises the control and returns a valid range. HP Display Center also provides model-specific options such as input switching, picture presets, KVM and camera settings. Those require separate hardware and protocol verification. The external monitor controls here have not been tested with a real monitor. [HP Display Center controls](https://support.hp.com/us-en/document/ish_5455732-5455779-16) · [Windows monitor configuration](https://learn.microsoft.com/en-us/windows/win32/monitor/monitor-configuration)
+- The Device tab reads the settings enumerated by HP's Instrumented BIOS provider. Other HP models can expose different settings, including Battery Health Manager on supported business notebooks. HP CMSL documents broader firmware management and model-specific options. [HP Battery Health Manager](https://support.hp.com/ee-en/document/ish_4449597-3519507-16) · [HP Client Management Solutions](https://www.hp.com/us-en/solutions/client-management-solutions.html)
+- Not covered from myHP: the 80% charge limit (the test laptop's BIOS does not offer it), per-application audio/display profiles as separate lists (a HorsePower profile can be bound to an app instead), pen button settings, a nickname for the device, and warranty dates inside the app (the Support tab links to HP's page).
 - The only BIOS things it writes are the performance profile, "Fan Always On" and "Adaptive Battery Extender".
 - The two BIOS switches are written with an empty setup password, so they will fail if a BIOS setup password is set.
 - Changing profile does not update myHP's saved records, so myHP can show an older selection.
 - Clock speeds, power limits and fan behavior have not been measured.
+- The sound presets and equalizer were tested on the laptop's speakers, not with headphones.
 
 ## Build
 

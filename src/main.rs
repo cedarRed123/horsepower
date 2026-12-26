@@ -1,6 +1,9 @@
 use std::ffi::OsString;
 use std::process::ExitCode;
 
+#[cfg(all(test, windows))]
+#[allow(dead_code)] // for the profiles
+mod account;
 #[cfg(windows)]
 mod bios;
 #[cfg(windows)]

@@ -13,6 +13,7 @@ $programFiles = [Environment]::GetFolderPath('ProgramFiles')
 $env:PSModulePath = "$system\WindowsPowerShell\v1.0\Modules;$programFiles\WindowsPowerShell\Modules"
 $dir = "$programFiles\HorsePower"
 $exe = "$dir\horsepower.exe"
+$new = "$dir\horsepower.new"
 $programs = [Environment]::GetFolderPath('Programs')
 $lnk = "$programs\HorsePower.lnk"
 $tasks = 'HorsePower', 'HorsePower Background'
@@ -33,33 +34,41 @@ if ($Uninstall) {
     # An install from before the background task has only the first one.
     Get-ScheduledTask -TaskName $tasks -ErrorAction SilentlyContinue |
         Unregister-ScheduledTask -Confirm:$false
-    Remove-Item $lnk, $exe
-    Remove-Item $dir
+    Remove-Item $lnk, "$dir\horsepower*", $dir -ErrorAction SilentlyContinue
+    if (Test-Path $dir) { throw "Could not remove $dir. Run this again." }
     'Uninstalled.'
     return
 }
 if (-not $Hash) { throw 'Pass -Hash with the SHA-256 printed after the build.' }
 New-Item -ItemType Directory -Force $dir | Out-Null
-Stop-HorsePower
-Copy-Item "$PSScriptRoot\target\release\horsepower.exe" $exe -Force
+Copy-Item "$PSScriptRoot\target\release\horsepower.exe" $new -Force
 # Check the protected copy, not the source, against the hash the caller passed.
-if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne $Hash) {
-    Remove-Item $exe
-    throw 'The installed file does not match the hash. Nothing was set up.'
+if ((Get-FileHash $new -Algorithm SHA256).Hash -ne $Hash) {
+    Remove-Item $new
+    throw 'The build does not match the hash. Nothing was installed.'
 }
+Stop-HorsePower
+Move-Item $new $exe -Force
 
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+$settings = @{
+    AllowStartIfOnBatteries    = $true
+    DontStopIfGoingOnBatteries = $true
+    ExecutionTimeLimit         = [TimeSpan]::Zero
+}
 $task = @{
     TaskName  = 'HorsePower'
     Action    = New-ScheduledTaskAction -Execute $exe -WorkingDirectory $dir
     Principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
-    Settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+    # Started again while open, it brings that window to the front and exits.
+    Settings  = New-ScheduledTaskSettingsSet @settings -MultipleInstances Parallel
 }
 Register-ScheduledTask @task -Force | Out-Null
 # The same exe without a window, so profiles switch while the app is closed.
 $task.TaskName = 'HorsePower Background'
 $task.Action = New-ScheduledTaskAction -Execute $exe -Argument '--background' -WorkingDirectory $dir
 $task.Trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+$task.Settings = New-ScheduledTaskSettingsSet @settings -MultipleInstances IgnoreNew
 Register-ScheduledTask @task -Force | Out-Null
 Start-ScheduledTask -TaskName $task.TaskName
 

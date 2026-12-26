@@ -1,6 +1,8 @@
 //! HorsePower: the myHP settings for this laptop, in one small window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[path = "../account.rs"]
+mod account;
 #[path = "../audio.rs"]
 mod audio;
 #[path = "../bios.rs"]
@@ -11,8 +13,12 @@ mod device;
 mod dim;
 #[path = "../display.rs"]
 mod display;
+#[path = "../dts.rs"]
+mod dts;
 #[path = "../environment.rs"]
 mod environment;
+#[path = "../external_display.rs"]
+mod external_display;
 #[path = "../foreground.rs"]
 mod foreground;
 #[path = "../instance.rs"]
@@ -22,12 +28,20 @@ mod links;
 #[allow(dead_code)] // the command-line tool also parses names
 #[path = "../modes.rs"]
 mod modes;
+#[path = "../noise.rs"]
+mod noise;
 #[path = "../profiles.rs"]
 mod profiles;
+#[path = "../rpc.rs"]
+mod rpc;
 #[path = "../settings.rs"]
 mod settings;
+#[path = "../speaker_swap.rs"]
+mod speaker_swap;
 #[path = "../touchpad.rs"]
 mod touchpad;
+#[path = "../widgets.rs"]
+mod widgets;
 #[path = "../winpower.rs"]
 mod winpower;
 #[path = "../wmi.rs"]
@@ -41,12 +55,14 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use links::Target;
 use settings::{Change, Profile, When};
+use widgets::{card, icon, panel, pill, restore_default, settled, tile, Rows};
+use widgets::{ACCENT, BACKGROUND, MUTED, SAND};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::{
     SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-use wmi::BiosSwitch;
+use wmi::{BiosSwitch, BiosSwitches};
 
 const LOGO: &[u8] = include_bytes!("../../assets/horsepower.png");
 const MYHP: &str = "AD2F1837.myHP_v10z8vjag6ke6";
@@ -77,7 +93,7 @@ const SUPPORT: &[(&str, Target)] = &[
     ),
 ];
 const DIAGNOSTICS: &[(&str, Target)] = &[
-    ("HP audio check", Target::HpTool("HPAudioCheck")),
+    ("HP audio check", AUDIO_CHECK),
     (
         "HP system test (operating system check)",
         Target::HpTool("HPOSCheck"),
@@ -99,6 +115,10 @@ const DIAGNOSTICS: &[(&str, Target)] = &[
             "AD2F1837.HPSupportAssistant",
         ),
     ),
+    (
+        "HP Presence Video (Microsoft Store)",
+        Target::Page("ms-windows-store://pdp/?ProductId=XP8BSLZ2T2WGKS"),
+    ),
 ];
 const PRIVACY: &[(&str, Target)] = &[
     ("HP privacy choices (opens myHP)", Target::App(MYHP, "App")),
@@ -117,47 +137,14 @@ const PRIVACY: &[(&str, Target)] = &[
 ];
 const SPATIAL_AUDIO: Target = Target::App("DTSInc.DTSSoundUnbound_t5j2fzbtdg37r", "App");
 const TOUCHPAD_SETTINGS: Target = Target::Page("ms-settings:devices-touchpad");
+const ENERGY_SAVER: Target = Target::Page("ms-settings:powersleep");
+const AUDIO_CHECK: Target = Target::HpTool("HPAudioCheck");
 const BATTERY_CHECK: Target = Target::AppPage(MYHP, "myhp://pcbatterymanager");
 const POWER_MODES: [modes::Overlay; 3] = [
     modes::Overlay::BestEfficiency,
     modes::Overlay::Balanced,
     modes::Overlay::BestPerformance,
 ];
-// The icon's rust-and-sand palette, adjusted for a dark window.
-const ACCENT: egui::Color32 = egui::Color32::from_rgb(0xff, 0x7a, 0x26);
-const RUST: egui::Color32 = egui::Color32::from_rgb(0xc8, 0x42, 0x0a);
-const BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0x1f, 0x10, 0x0a);
-const SURFACE: egui::Color32 = egui::Color32::from_rgb(0x2e, 0x18, 0x0e);
-const RAISED: egui::Color32 = egui::Color32::from_rgb(0x42, 0x22, 0x14);
-const SAND: egui::Color32 = egui::Color32::from_rgb(0xff, 0xee, 0xda);
-
-fn theme(context: &egui::Context) {
-    context.set_theme(egui::Theme::Dark);
-    context.all_styles_mut(|style| {
-        let visuals = &mut style.visuals;
-        visuals.panel_fill = BACKGROUND;
-        visuals.window_fill = SURFACE;
-        visuals.extreme_bg_color = SURFACE;
-        visuals.selection.bg_fill = RUST;
-        visuals.selection.stroke.color = SAND;
-        let widgets = &mut visuals.widgets;
-        widgets.noninteractive.fg_stroke.color = SAND;
-        widgets.noninteractive.bg_stroke.color = RAISED;
-        for (widget, fill) in [
-            (&mut widgets.inactive, SURFACE),
-            (&mut widgets.hovered, RAISED),
-            (&mut widgets.active, RAISED),
-            (&mut widgets.open, RAISED),
-        ] {
-            widget.bg_fill = fill;
-            widget.weak_bg_fill = fill;
-            widget.fg_stroke.color = SAND;
-        }
-        // Checkboxes and slider rails need to stand out from the background.
-        widgets.inactive.bg_fill = RAISED;
-    });
-}
-
 /// A part that could not be read is `None` and its controls are hidden.
 struct State {
     profiles: Vec<u8>,
@@ -166,16 +153,44 @@ struct State {
     plan: Option<u128>,
     plans: Vec<(u128, String)>,
     on_ac: bool,
+    energy_saver: bool,
     battery: Option<u8>,
     health: Option<u8>,
     details: Option<bios::Battery>,
     speaker: Option<audio::Endpoint>,
+    speaker_swap: Option<bool>,
     mic: Option<audio::Endpoint>,
+    noise: Option<u8>,
     brightness: Option<u8>,
     hdr: Option<bool>,
     gestures: Option<bool>,
-    fan: Option<bool>,
-    extender: Option<bool>,
+    switches: BiosSwitches,
+    sound: OutputSound,
+}
+
+/// What DTS does to one speaker or headphones.
+#[derive(Clone)]
+struct OutputSound {
+    output: String,
+    sound: Option<dts::Sound>,
+}
+
+impl OutputSound {
+    fn read(output: String, equaliser: bool) -> Self {
+        let sound = dts::read(&output, equaliser).ok().flatten();
+        Self { output, sound }
+    }
+
+    fn preset(&self) -> Option<u8> {
+        self.sound.as_ref()?.preset
+    }
+}
+
+/// Parts of the state that are slow to read, if they are known already.
+#[derive(Clone, Default)]
+struct Known {
+    switches: Option<BiosSwitches>,
+    sound: Option<OutputSound>,
 }
 
 impl State {
@@ -202,10 +217,12 @@ impl State {
                 });
             }
         }
+        changes.extend(self.sound.preset().map(Change::Preset));
+        changes.extend(self.noise.map(Change::Noise));
         changes.extend(self.brightness.map(Change::Brightness));
         changes.extend(self.hdr.map(Change::Hdr));
         changes.extend(self.gestures.map(Change::Gestures));
-        changes.extend(self.fan.map(Change::FanAlwaysOn));
+        changes.extend(self.switches.fan.map(Change::FanAlwaysOn));
         changes
     }
 }
@@ -225,9 +242,13 @@ fn battery_health() -> Option<u8> {
     (design > 0).then(|| (full * 100 / design).min(100) as u8)
 }
 
-/// `switches` are the BIOS switches if already known, as those are slow to read.
-fn read(bios: Option<&bios::Bios>, switches: Option<[Option<bool>; 2]>) -> State {
-    let [fan, extender] = switches.unwrap_or_else(BiosSwitch::read_all);
+fn read(bios: Option<&bios::Bios>, known: Known) -> State {
+    let speaker = audio::read(false).ok();
+    let output = speaker.as_ref().map_or("", |e| &e.current);
+    // Windows may have moved to another output since.
+    let sound = known.sound.filter(|sound| sound.output == output);
+    let sound = sound.unwrap_or_else(|| OutputSound::read(output.to_owned(), true));
+    let mic = audio::read(true).ok();
     let mut power = SYSTEM_POWER_STATUS::default();
     let battery = unsafe { GetSystemPowerStatus(&mut power) }
         .ok()
@@ -247,17 +268,30 @@ fn read(bios: Option<&bios::Bios>, switches: Option<[Option<bool>; 2]>) -> State
         plan: winpower::active().ok(),
         plans: winpower::plans().unwrap_or_default(),
         on_ac: power.ACLineStatus == 1,
+        energy_saver: power.SystemStatusFlag == 1,
         battery,
         health: battery_health(),
         details: bios.and_then(|b| b.battery()),
-        speaker: audio::read(false).ok(),
-        mic: audio::read(true).ok(),
+        speaker,
+        speaker_swap: speaker_swap::read().ok(),
+        noise: mic.as_ref().and_then(|e| noise::read(&e.current)),
+        mic,
         brightness: display::brightness().ok(),
         hdr: display::hdr(),
         gestures: touchpad::gestures().ok(),
-        fan,
-        extender,
+        switches: known.switches.unwrap_or_else(BiosSwitches::read),
+        sound,
     }
+}
+
+/// Without the equaliser, which is not part of a profile.
+fn read_for_profile(bios: Option<&bios::Bios>) -> State {
+    let output = audio::current(false).unwrap_or_default();
+    let known = Known {
+        switches: None,
+        sound: Some(OutputSound::read(output, false)),
+    };
+    read(bios, known)
 }
 
 fn apply(bios: Option<&bios::Bios>, change: &Change) -> Result<(), String> {
@@ -276,10 +310,16 @@ fn apply(bios: Option<&bios::Bios>, change: &Change) -> Result<(), String> {
             if !known.devices.iter().any(|(device, _)| device == id) {
                 return Err("That audio device is not connected.".to_owned());
             }
-            audio::set_default(id).map_err(text)
+            audio::set_default(*mic, id).map_err(text)
         }
-        Change::Volume { mic, percent } => audio::set_volume(*mic, *percent).map_err(text),
-        Change::Mute { mic, muted } => audio::set_mute(*mic, *muted).map_err(text),
+        Change::Volume { mic, .. } | Change::Mute { mic, .. } => {
+            set_on_device(&audio::current(*mic).map_err(text)?, change)
+        }
+        Change::Preset(_) | Change::Equaliser { .. } => {
+            set_on_device(&audio::current(false).map_err(text)?, change)
+        }
+        Change::Noise(_) => set_on_device(&audio::current(true).map_err(text)?, change),
+        Change::SpeakerSwap(on) => speaker_swap::set(*on),
         Change::Brightness(percent) => display::set_brightness(*percent).map_err(text),
         Change::Hdr(on) => display::set_hdr(*on).map_err(text),
         Change::Gestures(on) => touchpad::set_gestures(*on).map_err(text),
@@ -288,49 +328,185 @@ fn apply(bios: Option<&bios::Bios>, change: &Change) -> Result<(), String> {
     }
 }
 
+/// For what each audio device keeps for itself; does nothing for other changes.
+fn set_on_device(device: &str, change: &Change) -> Result<(), String> {
+    let text = |err: windows::core::Error| format!("Could not change that setting: {err}");
+    match change {
+        Change::Volume { percent, .. } => audio::set_volume(device, *percent).map_err(text),
+        Change::Mute { muted, .. } => audio::set_mute(device, *muted).map_err(text),
+        Change::Preset(preset) => dts::set_preset(device, *preset),
+        Change::Noise(mode) => noise::set(device, *mode),
+        Change::Equaliser { preset, on, gains } => {
+            let (on, gains) = (*on, *gains);
+            dts::set_equaliser(device, *preset, &dts::Equaliser { on, gains })
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Skips what is in `current`, the settings this PC has now, so profiles apply
 /// quietly. Reading everything takes a while, so that is done once, by the caller.
+/// Returns what is in effect now, and what went wrong.
 fn apply_all(
     bios: Option<&bios::Bios>,
     changes: &[Change],
     mut current: Vec<Change>,
-) -> Option<String> {
+) -> (Vec<Change>, Vec<String>) {
     let mut failed = Vec::new();
+    let mut missing: Vec<&Change> = Vec::new();
+    let mut done = Vec::new();
     for change in changes {
+        // The volume of an audio device that is not there is not for another one.
+        if missing.iter().any(|device| device.unsettles(change)) {
+            continue;
+        }
         if current.contains(change) {
+            done.push(change.clone());
             continue;
         }
         current.retain(|old| !change.unsettles(old));
         if let Err(err) = apply(bios, change) {
             failed.push(err);
+            if matches!(change, Change::Device { .. }) {
+                missing.push(change);
+            }
+        } else {
+            done.push(change.clone());
         }
     }
-    (!failed.is_empty()).then(|| failed.join("\n"))
+    (done, failed)
 }
 
 /// A per-app profile in effect, and what to put back afterwards.
 struct Active {
     profile: Profile,
+    /// Everything but the power mode and what each audio device keeps for itself.
     before: Vec<Change>,
+    /// Windows keeps one for battery and one for plugged in, in this order.
+    power_modes: [Option<modes::Overlay>; 2],
+    /// Volume, mute, preset and noise reduction, with the id of the audio device they belong to.
+    levels: Vec<(String, Change)>,
+    /// The devices for calls, for each side whose device the profile sets.
+    calls: Vec<(bool, String)>,
 }
 
-fn enter(bios: Option<&bios::Bios>, profile: Profile) -> (Active, Option<String>) {
-    let state = read(bios, None);
+impl Active {
+    /// For the power source in use. The first call for each source counts.
+    fn remember_power_mode(&mut self) {
+        for ac in [false, true] {
+            if let Ok(overlay) = bios::power_mode_for(ac) {
+                self.power_modes[usize::from(ac)].get_or_insert(overlay);
+            }
+        }
+    }
+}
+
+/// What `changes` will overwrite of what the audio devices it uses keep for themselves.
+fn levels(state: &State, changes: &[Change]) -> Vec<(String, Change)> {
+    let mut levels = Vec::new();
+    for (mic, endpoint) in [(false, &state.speaker), (true, &state.mic)] {
+        let chosen = changes.iter().find_map(|change| match change {
+            Change::Device { mic: side, id } if *side == mic => Some(id),
+            _ => None,
+        });
+        let Some(device) = chosen.or(endpoint.as_ref().map(|e| &e.current)) else {
+            continue;
+        };
+        let Ok((percent, muted)) = audio::level(device) else {
+            continue; // not connected
+        };
+        let mut current = vec![Change::Volume { mic, percent }, Change::Mute { mic, muted }];
+        if !mic && changes.iter().any(|c| matches!(c, Change::Preset(_))) {
+            let preset = if *device == state.sound.output {
+                state.sound.preset()
+            } else {
+                OutputSound::read(device.clone(), false).preset()
+            };
+            current.extend(preset.map(Change::Preset));
+        }
+        if mic && changes.iter().any(|c| matches!(c, Change::Noise(_))) {
+            current.extend(noise::read(device).map(Change::Noise));
+        }
+        for old in current {
+            if changes
+                .iter()
+                .any(|new| *new != old && new.overwrites(&old))
+            {
+                levels.push((device.clone(), old));
+            }
+        }
+    }
+    levels
+}
+
+fn enter(bios: Option<&bios::Bios>, profile: Profile) -> (Active, Vec<String>) {
+    let state = read_for_profile(bios);
     let mut current = state.snapshot();
-    current.extend(state.extender.map(Change::BatteryExtender));
-    let before = settings::altered(&current, &profile.changes);
-    let error = apply_all(bios, &profile.changes, current);
-    (Active { profile, before }, error)
+    current.extend(state.switches.extender.map(Change::BatteryExtender));
+    let mut before = settings::altered(&current, &profile.changes);
+    before.retain(|old| !matches!(old, Change::PowerMode(_)) && old.of_device().is_none());
+    let moves_power_mode = profile
+        .changes
+        .iter()
+        .any(|new| !current.contains(new) && new.unsettles(&Change::PowerMode(0)));
+    let mut active = Active {
+        levels: levels(&state, &profile.changes),
+        calls: before
+            .iter()
+            .filter_map(|old| match old {
+                Change::Device { mic, .. } => Some((*mic, audio::calls(*mic).ok()?)),
+                _ => None,
+            })
+            .collect(),
+        profile,
+        before,
+        power_modes: [None; 2],
+    };
+    if moves_power_mode {
+        active.remember_power_mode();
+    }
+    let (done, errors) = apply_all(bios, &active.profile.changes, current);
+    active.before.retain(|old| {
+        !matches!(old, Change::Device { .. }) || done.iter().any(|new| new.overwrites(old))
+    });
+    (active, errors)
 }
 
-fn leave(bios: Option<&bios::Bios>, active: &mut Option<Active>) -> Option<String> {
-    apply_all(bios, &active.take()?.before, Vec::new())
+fn leave(bios: Option<&bios::Bios>, active: &mut Option<Active>) -> Vec<String> {
+    let Some(active) = active.take() else {
+        return Vec::new();
+    };
+    let (_, mut errors) = apply_all(bios, &active.before, Vec::new());
+    for (mic, calls) in active.calls {
+        // Not if the device was since chosen by hand, or never changed.
+        let device = |old: &Change| matches!(old, Change::Device { mic: side, .. } if *side == mic);
+        if active.before.iter().any(device) && audio::calls(mic).ok().as_ref() != Some(&calls) {
+            let _ = audio::set_calls(&calls);
+        }
+    }
+    // After the HP mode, which moves the power mode.
+    for (ac, overlay) in [false, true].into_iter().zip(active.power_modes) {
+        let Some(overlay) = overlay else { continue };
+        if let Err(err) = bios::set_power_mode_for(ac, overlay) {
+            errors.push(format!("Could not put the Windows power mode back: {err}"));
+        }
+    }
+    for (device, level) in &active.levels {
+        // Fails when the device was unplugged. It then keeps the profile's level.
+        let _ = set_on_device(device, level);
+    }
+    errors
 }
 
+/// `None` while Windows does not know, for example just after waking up.
 fn on_ac() -> Option<bool> {
     let mut power = SYSTEM_POWER_STATUS::default();
     unsafe { GetSystemPowerStatus(&mut power) }.ok()?;
-    Some(power.ACLineStatus == 1)
+    match power.ACLineStatus {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
 }
 
 /// Automatic switching, as done by the window or the background process.
@@ -353,12 +529,36 @@ impl Switcher {
         }
     }
 
-    /// What was changed by hand stays after the app loses the focus.
+    /// What was changed by hand, just now, stays after the app loses the focus.
     fn keep(&mut self, changes: &[Change]) {
-        if let Some(active) = &mut self.active {
-            active
-                .before
-                .retain(|old| !changes.iter().any(|new| new.overwrites(old)));
+        let Some(active) = &mut self.active else {
+            return;
+        };
+        active
+            .before
+            .retain(|old| !changes.iter().any(|new| new.overwrites(old)));
+        for new in changes {
+            match new {
+                // Putting the power plan back may move the brightness.
+                Change::Brightness(_) if active.before.iter().any(|old| old.unsettles(new)) => {
+                    active.before.push(new.clone());
+                }
+                Change::Mode(_) | Change::PowerMode(_) => {
+                    if let Ok((ac, overlay)) = bios::power_mode() {
+                        if let Some(old) = &mut active.power_modes[usize::from(ac)] {
+                            *old = overlay;
+                        }
+                    }
+                }
+                _ => {
+                    let device = new.of_device().map(audio::current);
+                    if let Some(Ok(device)) = device {
+                        active
+                            .levels
+                            .retain(|(id, old)| *id != device || !new.overwrites(old));
+                    }
+                }
+            }
         }
     }
 
@@ -374,6 +574,21 @@ impl Switcher {
                 self.focused = Some(app.clone());
             }
             self.seen = Some(app);
+        } else if self.active.is_some() {
+            // HorsePower has the focus. That counts as leaving an app only once it has closed.
+            let open = foreground::windowed();
+            if self.focused.as_ref().is_some_and(|app| !open.contains(app)) {
+                self.seen = None;
+                self.focused = None;
+            }
+        }
+        let now = on_ac();
+        let moved = now.is_some() && self.on_ac.is_some() && now != self.on_ac;
+        self.on_ac = now.or(self.on_ac);
+        if moved {
+            if let Some(active) = &mut self.active {
+                active.remember_power_mode();
+            }
         }
         let wanted = saved
             .iter()
@@ -392,21 +607,28 @@ impl Switcher {
             }
         }
         // Plugging in or unplugging applies that power source's profile.
-        let now = on_ac();
-        if now.is_some() && now != self.on_ac {
-            self.on_ac = now;
+        if moved {
             let power = now.map(When::power);
             if let Some(profile) = saved.iter().find(|p| Some(p.when) == power) {
                 // Underneath an app profile, so leaving the app keeps the power one.
                 let app = self.active.as_ref().map(|a| a.profile.clone());
                 errors.extend(leave(bios, &mut self.active));
-                let current = read(bios, None).snapshot();
-                errors.extend(apply_all(bios, &profile.changes, current));
+                let current = read_for_profile(bios).snapshot();
+                errors.extend(apply_all(bios, &profile.changes, current).1);
                 if let Some(app) = app {
                     let (entered, error) = enter(bios, app);
                     self.active = Some(entered);
                     errors.extend(error);
                 }
+                switched = true;
+            } else if let Some(active) = &self.active {
+                // Its power mode has only been set for the other source.
+                let mode = active.profile.changes.iter();
+                let mode: Vec<_> = mode
+                    .filter(|change| matches!(change, Change::PowerMode(_)))
+                    .cloned()
+                    .collect();
+                errors.extend(apply_all(bios, &mode, Vec::new()).1);
                 switched = true;
             }
         }
@@ -462,25 +684,29 @@ fn background() {
     }
 }
 
+/// The settings now. If anything was changed since the last one, also what went wrong.
+type Update = (State, Option<Vec<String>>);
+
 /// Hardware calls take a moment, so they stay off the window's thread.
-fn worker(
-    commands: Receiver<Vec<Change>>,
-    states: Sender<(State, Option<String>)>,
-    window: egui::Context,
-) {
-    let send = |state, error| {
-        let _ = states.send((state, error));
+fn worker(commands: Receiver<Vec<Change>>, states: Sender<Update>, window: egui::Context) {
+    let send = |state, errors| {
+        let _ = states.send((state, errors));
         window.request_repaint();
     };
     let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok() };
     let bios = com.ok().and_then(|()| bios::Bios::connect().ok());
     let bios = bios.as_ref();
-    let state = read(bios, None);
-    let mut switches = [state.fan, state.extender];
-    send(state, None);
-    let mut read_at = Instant::now();
     // Not ours until the background process has put its own changes back.
     let mut switching = instance::Switching::new();
+    let mut settled = switching.as_mut().is_some_and(|s| s.acquire());
+    let state = read(bios, Known::default());
+    let known_from = |state: &State| Known {
+        switches: Some(state.switches.clone()),
+        sound: Some(state.sound.clone()),
+    };
+    let mut last = known_from(&state);
+    send(state, None);
+    let mut read_at = Instant::now();
     let mut switcher: Option<Switcher> = None;
     loop {
         let changes = match commands.recv_timeout(Duration::from_secs(1)) {
@@ -493,29 +719,45 @@ fn worker(
                 return;
             }
         };
-        // Only a change made here is expected to move the BIOS switches.
-        let known = (!changes.iter().any(Change::in_bios)).then_some(switches);
+        // Only a change made here is expected to move these.
+        let mut known = last.clone();
+        if changes.iter().any(Change::in_bios) || last.switches == Some(BiosSwitches::default()) {
+            known.switches = None;
+        }
+        let in_sound =
+            |change: &Change| matches!(change, Change::Preset(_) | Change::Equaliser { .. });
+        if changes.iter().any(in_sound) {
+            known.sound = None;
+        }
         let current = if changes.len() > 1 {
-            read(bios, known).snapshot()
+            read(bios, known.clone()).snapshot()
         } else {
             Vec::new()
         };
-        let mut errors: Vec<String> = apply_all(bios, &changes, current).into_iter().collect();
+        let (done, mut errors) = apply_all(bios, &changes, current);
         let mut switched = false;
         if switching.as_mut().is_some_and(|s| s.acquire()) {
             let switcher = switcher.get_or_insert_with(Switcher::new);
-            switcher.keep(&changes);
+            switcher.keep(&done);
             let saved = profiles::list().unwrap_or_default();
             switched = switcher.tick(bios, &saved, &mut errors);
+            // What was read before may still have been the background process's.
+            switched |= !std::mem::replace(&mut settled, true);
         }
         // Re-read every few seconds so changes made elsewhere show up.
         if changes.is_empty() && !switched && read_at.elapsed() < Duration::from_secs(3) {
             continue;
         }
-        let state = read(bios, known.filter(|_| !switched));
-        switches = [state.fan, state.extender];
+        if switched {
+            known = Known::default();
+        }
+        let state = read(bios, known);
+        last = known_from(&state);
         read_at = Instant::now();
-        send(state, (!errors.is_empty()).then(|| errors.join("\n")));
+        send(
+            state,
+            (!errors.is_empty() || switched && changes.is_empty()).then_some(errors),
+        );
     }
 }
 
@@ -530,13 +772,50 @@ enum Tab {
     Support,
 }
 
+impl Tab {
+    const ALL: [Self; 7] = [
+        Self::Performance,
+        Self::Audio,
+        Self::Display,
+        Self::Battery,
+        Self::Profiles,
+        Self::Device,
+        Self::Support,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Performance => "Performance",
+            Self::Audio => "Audio",
+            Self::Display => "Display",
+            Self::Battery => "Battery",
+            Self::Profiles => "Profiles",
+            Self::Device => "Device",
+            Self::Support => "Support",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Performance => icon::SPEED,
+            Self::Audio => icon::SPEAKER,
+            Self::Display => icon::SCREEN,
+            Self::Battery => icon::BATTERY,
+            Self::Profiles => icon::SLIDERS,
+            Self::Device => icon::LAPTOP,
+            Self::Support => icon::HELP,
+        }
+    }
+}
+
 struct App {
     commands: Sender<Vec<Change>>,
-    states: Receiver<(State, Option<String>)>,
+    states: Receiver<Update>,
     state: Option<State>,
     error: Option<String>,
     logo: Option<egui::TextureHandle>,
-    tab: Tab,
+    notebook: Option<egui::TextureHandle>,
+    tab: Option<Tab>,
     name: String,
     when: When,
     app: Option<String>,
@@ -544,224 +823,462 @@ struct App {
     worker: Option<JoinHandle<()>>,
     /// Present while background windows are dimmed.
     dimmer: Option<dim::Dim>,
+    external_displays: external_display::Controls,
+    /// The microphone mode to go back to when noise reduction is turned on again.
+    mic_mode: u8,
     device_reader: Receiver<Vec<device::Section>>,
     device: Vec<device::Section>,
 }
 
-fn toggle(ui: &mut egui::Ui, label: &str, value: Option<bool>, out: &mut Vec<bool>) {
-    let Some(mut on) = value else { return };
-    if ui.checkbox(&mut on, label).changed() {
-        out.push(on);
-    }
-}
-
-/// A button that opens a page or tool; hidden when this PC does not have it.
-fn link(ui: &mut egui::Ui, label: &str, target: Target, error: &mut Option<String>) {
-    if links::available(target) && ui.button(label).clicked() {
+/// A row that opens a page or tool; hidden when this PC does not have it.
+fn open_row(rows: &mut Rows, label: &str, target: Target, error: &mut Option<String>) {
+    if links::available(target) && rows.link(label, icon::LINK) {
         *error = links::open(target).err();
     }
 }
 
-/// Sends only when the drag or keypress ends, not on every pixel.
-fn slider(ui: &mut egui::Ui, label: &str, value: &mut u8) -> Option<u8> {
-    ui.label(label);
-    let response = ui.add(egui::Slider::new(value, 0..=100).suffix("%"));
-    (response.drag_stopped() || (response.changed() && !response.dragged())).then_some(*value)
+/// A card with one button that opens a tool, if this PC has it.
+fn open_card(
+    ui: &mut egui::Ui,
+    [title, text, button]: [&str; 3],
+    target: Target,
+    error: &mut Option<String>,
+) {
+    if links::available(target) && card(ui, title, text, button) {
+        *error = links::open(target).err();
+    }
 }
 
-fn audio_section(
-    ui: &mut egui::Ui,
+fn audio_rows(
+    rows: &mut Rows,
     mic: bool,
     endpoint: &mut Option<audio::Endpoint>,
     out: &mut Vec<Change>,
 ) {
     let Some(e) = endpoint else { return };
-    ui.strong(if mic { "Microphone" } else { "Speakers" });
-    let current = e
-        .devices
-        .iter()
-        .find(|(id, _)| *id == e.current)
-        .map_or("", |(_, name)| name.as_str())
-        .to_owned();
-    egui::ComboBox::from_id_salt(("device", mic))
-        .width(ui.available_width() - 8.0)
-        .truncate()
-        .selected_text(current)
-        .show_ui(ui, |ui| {
-            for (id, name) in &e.devices {
-                if ui.selectable_label(*id == e.current, name).clicked() && *id != e.current {
-                    out.push(Change::Device {
-                        mic,
-                        id: id.clone(),
-                    });
-                }
+    let (title, icons) = if mic {
+        ("Input", (icon::MICROPHONE_OFF, icon::MICROPHONE))
+    } else {
+        ("Output", (icon::SPEAKER_LOW, icon::SPEAKER))
+    };
+    rows.section(title);
+    let current = e.devices.iter().find(|(id, _)| *id == e.current);
+    let current = current.map_or("", |(_, name)| name.as_str());
+    rows.list("Source", "", 340.0, current, |ui| {
+        for (id, name) in &e.devices {
+            if ui.selectable_label(*id == e.current, name).clicked() && *id != e.current {
+                let id = id.clone();
+                out.push(Change::Device { mic, id });
             }
-        });
-    if let Some(percent) = slider(ui, "Volume", &mut e.volume) {
-        out.push(Change::Volume { mic, percent });
+        }
+    });
+    let percent = rows.slider("Volume", icons, &mut e.volume);
+    out.extend(percent.map(|percent| Change::Volume { mic, percent }));
+    let muted = rows.switch("Mute", "", Some(e.muted));
+    out.extend(muted.map(|muted| Change::Mute { mic, muted }));
+}
+
+/// myHP offers the last ones for headphones only.
+fn presets(headphones: bool) -> &'static [&'static str] {
+    if headphones {
+        &dts::PRESETS
+    } else {
+        &dts::PRESETS[..dts::SPEAKER_PRESETS]
     }
-    if ui.checkbox(&mut e.muted, "Mute").changed() {
-        out.push(Change::Mute {
-            mic,
-            muted: e.muted,
+}
+
+/// The DTS presets and equaliser of the speakers; hidden where DTS is not used.
+fn sound_rows(
+    rows: &mut Rows,
+    headphones: bool,
+    sound: &mut Option<dts::Sound>,
+    out: &mut Vec<Change>,
+) {
+    let Some(sound) = sound else { return };
+    let names = (0..).zip(presets(headphones).iter().copied());
+    let chosen = rows.choices("Sound preset (DTS)", names, sound.preset);
+    out.extend(chosen.map(Change::Preset));
+    let (Some(preset), Some(equaliser)) = (sound.preset, &mut sound.equaliser) else {
+        return;
+    };
+    if !rows.expander("Equalizer") {
+        return;
+    }
+    let hint = "Each sound preset has its own equalizer.";
+    let on = rows.switch("Use the equalizer", hint, Some(equaliser.on));
+    equaliser.on = on.unwrap_or(equaliser.on);
+    let moved = rows.full(|ui| bands(ui, &mut equaliser.gains));
+    // A band does nothing while the equaliser is off.
+    equaliser.on |= moved;
+    if moved || on.is_some() {
+        out.push(Change::Equaliser {
+            preset,
+            on: equaliser.on,
+            gains: equaliser.gains,
         });
     }
-    ui.add_space(12.0);
+}
+
+/// `true` when one was moved and let go.
+fn bands(ui: &mut egui::Ui, gains: &mut [i8; dts::BANDS.len()]) -> bool {
+    let mut moved = false;
+    ui.columns(gains.len(), |columns| {
+        for ((ui, gain), hertz) in columns.iter_mut().zip(gains).zip(dts::BANDS) {
+            ui.vertical_centered(|ui| {
+                ui.small(match *gain {
+                    0 => "0".to_owned(),
+                    gain => format!("{:+.1}", f32::from(gain) / 10.0),
+                });
+                let range = -dts::GAIN_LIMIT..=dts::GAIN_LIMIT;
+                let slider = egui::Slider::new(gain, range).vertical().show_value(false);
+                moved |= settled(&ui.add(slider));
+                ui.small(if hertz < 1000 {
+                    hertz.to_string()
+                } else {
+                    format!("{}k", hertz / 1000)
+                });
+            });
+        }
+    });
+    moved
 }
 
 impl App {
-    fn settings_tab(&mut self, ui: &mut egui::Ui, out: &mut Vec<Change>) {
-        let Some(state) = &mut self.state else { return };
-        let mut flags = Vec::new();
-        match self.tab {
-            Tab::Performance => {
-                if !state.profiles.is_empty() {
-                    ui.strong("HP profile");
-                }
-                for &mode in &state.profiles {
-                    let selected = state.mode == Some(mode);
-                    let mut text = egui::RichText::new(modes::name(mode)).size(17.0);
-                    if selected {
-                        text = text.strong().color(egui::Color32::WHITE);
+    /// Whether Back was clicked.
+    fn navigation(&self, ui: &mut egui::Ui) -> bool {
+        let mut back = false;
+        egui::Panel::top("horsepower_navigation")
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(BACKGROUND).inner_margin(12.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if self.tab.is_some() {
+                        let button = pill(icon::BACK).min_size(egui::vec2(34.0, 34.0));
+                        back = ui.add(button).on_hover_text("Back").clicked();
                     }
-                    let mut button =
-                        egui::Button::new(text).min_size(egui::vec2(ui.available_width(), 38.0));
-                    if selected {
-                        button = button.fill(ACCENT);
+                    if let Some(logo) = &self.logo {
+                        ui.add(egui::Image::new((logo.id(), egui::vec2(28.0, 28.0))));
                     }
-                    if ui.add(button).clicked() && !selected {
-                        out.push(Change::Mode(mode));
-                    }
-                }
-                ui.add_space(8.0);
-                toggle(ui, "Fan always on (BIOS)", state.fan, &mut flags);
-                out.extend(flags.drain(..).map(Change::FanAlwaysOn));
-                ui.add_space(12.0);
-                ui.strong("Windows power mode");
-                ui.horizontal_wrapped(|ui| {
-                    for (level, overlay) in POWER_MODES.iter().enumerate() {
-                        let level = level as u8;
-                        let selected = state.power_mode == Some(level);
-                        if ui.selectable_label(selected, overlay.name()).clicked() && !selected {
-                            out.push(Change::PowerMode(level));
-                        }
+                    let name = egui::RichText::new("HorsePower").size(17.0).strong();
+                    ui.label(name);
+                    if self.tab.is_some() {
+                        let right = egui::Layout::right_to_left(egui::Align::Center);
+                        ui.with_layout(right, |ui| self.power_status(ui));
                     }
                 });
-                ui.add_space(8.0);
-                ui.strong("Windows power plan");
+            });
+        back
+    }
+
+    fn power_status(&self, ui: &mut egui::Ui) {
+        let text = match &self.state {
+            None => "Reading this PC...".to_owned(),
+            Some(state) => {
+                let (sign, source) = if state.on_ac {
+                    (icon::CHARGING, "plugged in")
+                } else {
+                    (icon::BATTERY, "on battery")
+                };
+                match state.battery {
+                    Some(percent) => format!("{sign}  {percent}%, {source}"),
+                    None => format!("{sign}  {source}"),
+                }
+            }
+        };
+        egui::Frame::new()
+            .stroke(egui::Stroke::new(1.0, MUTED))
+            .corner_radius(14.0)
+            .inner_margin(egui::Margin::symmetric(12, 4))
+            .show(ui, |ui| ui.label(egui::RichText::new(text).color(SAND)));
+    }
+
+    /// The small line on a tile.
+    fn summary(&self, tab: Tab) -> String {
+        let Some(state) = &self.state else {
+            return String::new();
+        };
+        match tab {
+            Tab::Performance => state.mode.map(modes::name).unwrap_or_default().to_owned(),
+            Tab::Audio => match &state.speaker {
+                Some(e) if e.muted => "Muted".to_owned(),
+                Some(e) => format!("Volume {}%", e.volume),
+                None => String::new(),
+            },
+            Tab::Display => state
+                .brightness
+                .map_or(String::new(), |percent| format!("Brightness {percent}%")),
+            Tab::Battery => state
+                .health
+                .map_or(String::new(), |percent| format!("Health {percent}%")),
+            Tab::Profiles => match self.saved.len() {
+                0 => "None saved".to_owned(),
+                count => format!("{count} saved"),
+            },
+            Tab::Device => "About this PC".to_owned(),
+            Tab::Support => "Diagnostics and help".to_owned(),
+        }
+    }
+
+    fn dashboard(&mut self, ui: &mut egui::Ui) {
+        let height = 210.0;
+        ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
+            ui.columns_const(|[summary, visual]| {
+                // Not in the column itself, which would stretch a wrapped line.
+                summary.vertical(|ui| {
+                    ui.add_space(36.0);
+                    ui.label(egui::RichText::new("My Notebook").size(36.0).strong());
+                    let mut facts = self.device.iter().flat_map(|section| &section.rows);
+                    if let Some((_, model)) = facts.find(|(label, _)| label == "Model") {
+                        ui.label(egui::RichText::new(model).size(16.0).color(ACCENT));
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| self.power_status(ui));
+                });
+                if let Some(image) = &self.notebook {
+                    visual.vertical_centered(|ui| {
+                        let bounds = egui::vec2(ui.available_width(), height);
+                        let size = image.resolution_vec2();
+                        ui.add(egui::Image::new((image.id(), size)).max_size(bounds));
+                    });
+                }
+            });
+        });
+        ui.add_space(8.0);
+        for row in Tab::ALL.chunks(2) {
+            ui.columns_const(|cells: &mut [egui::Ui; 2]| {
+                for (cell, &tab) in cells.iter_mut().zip(row) {
+                    if tile(cell, tab.label(), &self.summary(tab), tab.icon()) {
+                        self.tab = Some(tab);
+                        cell.ctx().request_repaint();
+                    }
+                }
+            });
+        }
+    }
+
+    fn performance_tab(&mut self, ui: &mut egui::Ui, out: &mut Vec<Change>) {
+        let Some(state) = &self.state else { return };
+        panel(ui, "Performance", |rows| {
+            if state.energy_saver {
+                rows.full(|ui| {
+                    ui.label("Energy saver is on. Turn it off to use the settings below in full.");
+                });
+                open_row(rows, "Energy saver settings", ENERGY_SAVER, &mut self.error);
+            }
+            if !state.profiles.is_empty() {
+                let names = state.profiles.iter().map(|&mode| (mode, modes::name(mode)));
+                let chosen = rows.choices("HP thermal profile", names, state.mode);
+                out.extend(chosen.map(Change::Mode));
+            }
+            let fan = rows.switch("Fan always on", "A BIOS setting.", state.switches.fan);
+            out.extend(fan.map(Change::FanAlwaysOn));
+            rows.section("Windows");
+            let names = (0..).zip(POWER_MODES.iter().map(|overlay| overlay.name()));
+            let chosen = rows.choices("Power mode", names, state.power_mode);
+            out.extend(chosen.map(Change::PowerMode));
+            let current = state
+                .plans
+                .iter()
+                .find(|(plan, _)| state.plan == Some(*plan));
+            let current = current.map_or("", |(_, name)| name.as_str());
+            rows.list("Power plan", "", 240.0, current, |ui| {
                 for (plan, name) in &state.plans {
                     let selected = state.plan == Some(*plan);
-                    if ui.radio(selected, name).clicked() && !selected {
+                    if ui.selectable_label(selected, name).clicked() && !selected {
                         out.push(Change::Plan(*plan));
                     }
                 }
+            });
+        });
+    }
+
+    fn audio_tab(&mut self, ui: &mut egui::Ui, out: &mut Vec<Change>) {
+        let Some(state) = &mut self.state else { return };
+        let headphones = state.speaker.as_ref().is_some_and(|e| e.headphones);
+        if let Some(mode) = state.noise.filter(|mode| *mode != noise::OFF) {
+            self.mic_mode = mode;
+        }
+        panel(ui, "Audio", |rows| {
+            audio_rows(rows, false, &mut state.speaker, out);
+            sound_rows(rows, headphones, &mut state.sound.sound, out);
+            audio_rows(rows, true, &mut state.mic, out);
+            let on = state.noise.map(|mode| mode != noise::OFF);
+            let hint = "Removes background noise coming from your microphone.";
+            if let Some(on) = rows.switch("Noise reduction", hint, on) {
+                out.push(Change::Noise(if on { self.mic_mode } else { noise::OFF }));
             }
-            Tab::Audio => {
-                audio_section(ui, false, &mut state.speaker, out);
-                audio_section(ui, true, &mut state.mic, out);
-                link(
-                    ui,
-                    "Spatial audio (DTS Sound Unbound)",
-                    SPATIAL_AUDIO,
-                    &mut self.error,
-                );
-                if ui.button("Restore default").clicked() {
-                    for (mic, endpoint, percent) in
-                        [(false, &state.speaker, 50), (true, &state.mic, 100)]
-                    {
-                        if endpoint.is_some() {
-                            out.push(Change::Mute { mic, muted: false });
-                            out.push(Change::Volume { mic, percent });
+            let mode = |wanted| move |(mode, ..): &&(u8, _, _)| Some(*mode) == wanted;
+            if let Some((_, name, hint)) = noise::MODES.iter().find(mode(state.noise)) {
+                rows.list("Mic mode", hint, 140.0, name, |ui| {
+                    for (mode, name, hint) in noise::MODES {
+                        let selected = state.noise == Some(mode);
+                        let entry = ui.selectable_label(selected, name).on_hover_text(hint);
+                        if entry.clicked() && !selected {
+                            out.push(Change::Noise(mode));
                         }
+                    }
+                });
+            }
+            rows.end_section();
+            let label = "Spatial audio in DTS Sound Unbound";
+            open_row(rows, label, SPATIAL_AUDIO, &mut self.error);
+            if state.speaker_swap.is_some() && rows.expander("Advanced audio settings") {
+                let on = rows.switch("Speaker swap", "", state.speaker_swap);
+                out.extend(on.map(Change::SpeakerSwap));
+            }
+        });
+        let text = [
+            "Check for audio issues",
+            "Finds problems with the speakers and the microphone.",
+            "Run audio check",
+        ];
+        open_card(ui, text, AUDIO_CHECK, &mut self.error);
+        if restore_default(ui) {
+            for (mic, endpoint, percent) in [(false, &state.speaker, 50), (true, &state.mic, 100)] {
+                if endpoint.is_some() {
+                    out.push(Change::Mute { mic, muted: false });
+                    out.push(Change::Volume { mic, percent });
+                }
+            }
+            out.extend(state.noise.map(|_| Change::Noise(noise::MODES[0].0)));
+            if let Some(sound) = &state.sound.sound {
+                // Like myHP: every equaliser flat, then the first preset.
+                for (preset, _) in (0..).zip(presets(headphones)) {
+                    out.push(Change::Preset(preset));
+                    if sound.equaliser.is_some() {
+                        out.push(Change::Equaliser {
+                            preset,
+                            on: false,
+                            gains: [0; dts::BANDS.len()],
+                        });
+                    }
+                }
+                out.push(Change::Preset(0));
+            }
+        }
+    }
+
+    fn display_tab(&mut self, ui: &mut egui::Ui, out: &mut Vec<Change>) {
+        self.external_displays.update(ui, &mut self.error);
+        let Some(state) = &mut self.state else { return };
+        panel(ui, "Display", |rows| {
+            if let Some(brightness) = &mut state.brightness {
+                let icons = external_display::BRIGHTNESS_ICONS;
+                let percent = rows.slider("Brightness", icons, brightness);
+                out.extend(percent.map(Change::Brightness));
+            }
+            out.extend(rows.switch("HDR", "", state.hdr).map(Change::Hdr));
+            let hint = "While HorsePower is open.";
+            let dimmed = Some(self.dimmer.is_some());
+            if let Some(dimmed) = rows.switch("Dim background windows", hint, dimmed) {
+                self.dimmer = None;
+                if dimmed {
+                    match dim::start() {
+                        Ok(dimmer) => self.dimmer = Some(dimmer),
+                        Err(error) => self.error = Some(format!("Could not dim: {error}")),
                     }
                 }
             }
-            Tab::Display => {
-                if let Some(brightness) = &mut state.brightness {
-                    out.extend(slider(ui, "Brightness", brightness).map(Change::Brightness));
-                }
-                toggle(ui, "HDR", state.hdr, &mut flags);
-                out.extend(flags.drain(..).map(Change::Hdr));
-                let mut dimmed = self.dimmer.is_some();
-                if ui.checkbox(&mut dimmed, "Dim background windows").changed() {
-                    self.dimmer = None;
-                    if dimmed {
-                        match dim::start() {
-                            Ok(dimmer) => self.dimmer = Some(dimmer),
-                            Err(error) => self.error = Some(format!("Could not dim: {error}")),
-                        }
-                    }
-                }
-                ui.add_space(12.0);
-                ui.strong("Touchpad");
-                toggle(
-                    ui,
-                    "Edge swipes for brightness and volume",
-                    state.gestures,
-                    &mut flags,
-                );
-                out.extend(flags.drain(..).map(Change::Gestures));
-                link(
-                    ui,
-                    "Touchpad feedback settings",
-                    TOUCHPAD_SETTINGS,
-                    &mut self.error,
-                );
-                ui.add_space(12.0);
-                if ui.button("Restore default").clicked() {
-                    out.extend(state.brightness.map(|_| Change::Brightness(70)));
-                    out.extend(state.hdr.map(|_| Change::Hdr(false)));
-                    out.extend(state.gestures.map(|_| Change::Gestures(true)));
-                    self.dimmer = None;
-                }
-            }
-            Tab::Battery => {
-                if let Some(health) = state.health {
-                    ui.label(format!("Health: holds {health}% of its original capacity"));
-                }
-                if let Some(battery) = &state.details {
-                    ui.label(format!("Temperature: {} °C", battery.celsius));
-                    ui.label(format!("Charge cycles: {}", battery.cycles));
-                    ui.collapsing("Advanced information", |ui| {
-                        ui.label(format!(
-                            "Full charge: {} of {} design",
-                            battery.full_capacity, battery.design_capacity
-                        ));
-                        ui.label(format!(
-                            "Voltage: {:.2} V",
-                            f32::from(battery.millivolts) / 1000.0
-                        ));
-                        ui.label(format!("Serial number: {}", battery.serial));
-                    });
-                    ui.add_space(8.0);
-                }
-                toggle(
-                    ui,
-                    "Adaptive Battery Extender (BIOS)",
-                    state.extender,
-                    &mut flags,
-                );
-                out.extend(flags.drain(..).map(Change::BatteryExtender));
-                ui.add_space(8.0);
-                link(
-                    ui,
-                    "Run HP's battery check (opens myHP)",
-                    BATTERY_CHECK,
-                    &mut self.error,
+            self.external_displays.show(rows);
+        });
+        panel(ui, "Touchpad", |rows| {
+            let hint = "Swipe along the edges to change brightness and volume.";
+            let on = rows.switch("Edge swipes", hint, state.gestures);
+            out.extend(on.map(Change::Gestures));
+            let label = "Touchpad feedback settings";
+            open_row(rows, label, TOUCHPAD_SETTINGS, &mut self.error);
+        });
+        if restore_default(ui) {
+            out.extend(state.brightness.map(|_| Change::Brightness(70)));
+            out.extend(state.hdr.map(|_| Change::Hdr(false)));
+            out.extend(state.gestures.map(|_| Change::Gestures(true)));
+            self.dimmer = None;
+        }
+    }
+
+    fn battery_tab(&mut self, ui: &mut egui::Ui, out: &mut Vec<Change>) {
+        let Some(state) = &self.state else { return };
+        panel(ui, "Battery", |rows| {
+            if let Some(health) = state.health {
+                rows.fact(
+                    "Health",
+                    &format!("Holds {health}% of its original capacity"),
                 );
             }
+            if let Some(battery) = &state.details {
+                rows.fact("Temperature", &format!("{} °C", battery.celsius));
+                rows.fact("Charge cycles", &battery.cycles.to_string());
+            }
+            let extender = state.switches.extender;
+            let on = rows.switch("Adaptive Battery Extender", "A BIOS setting.", extender);
+            out.extend(on.map(Change::BatteryExtender));
+            if let Some(status) = &state.switches.extender_status {
+                rows.fact("Extender status", status);
+            }
+            let Some(battery) = &state.details else {
+                return;
+            };
+            rows.end_section();
+            if !rows.expander("Advanced information") {
+                return;
+            }
+            let charge = format!("{} mAh", battery.remaining_capacity);
+            rows.fact("Charge", &charge);
+            let full = format!(
+                "{} mAh ({} mAh when new)",
+                battery.full_capacity, battery.design_capacity
+            );
+            rows.fact("Full charge", &full);
+            let volts = |millivolts| f32::from(millivolts) / 1000.0;
+            let voltage = format!(
+                "{:.2} V ({:.2} V by design)",
+                volts(battery.millivolts),
+                volts(battery.design_millivolts)
+            );
+            rows.fact("Voltage", &voltage);
+            let amps = f32::from(battery.milliamps.unsigned_abs()) / 1000.0;
+            let flow = match battery.milliamps {
+                0 => "",
+                1.. => " charging",
+                _ => " discharging",
+            };
+            rows.fact("Current", &format!("{amps:.2} A{flow}"));
+            for (label, value) in [
+                ("Manufacturer", &battery.manufacturer),
+                ("Serial number", &battery.serial),
+                ("CT number", &battery.ct),
+            ] {
+                if !value.is_empty() {
+                    rows.fact(label, value);
+                }
+            }
+        });
+        let text = [
+            "Check your battery",
+            "HP's own battery check, in myHP.",
+            "Open battery check",
+        ];
+        open_card(ui, text, BATTERY_CHECK, &mut self.error);
+    }
+
+    fn settings_tab(&mut self, tab: Tab, ui: &mut egui::Ui, out: &mut Vec<Change>) {
+        match tab {
+            Tab::Performance => self.performance_tab(ui, out),
+            Tab::Audio => self.audio_tab(ui, out),
+            Tab::Display => self.display_tab(ui, out),
+            Tab::Battery => self.battery_tab(ui, out),
             Tab::Profiles => self.profiles_tab(ui, out),
             Tab::Device => {
                 if self.device.is_empty() {
                     ui.label("Reading this PC...");
                 }
                 for section in &self.device {
-                    ui.strong(section.title);
-                    for (label, value) in &section.rows {
-                        ui.small(label);
-                        ui.add(egui::Label::new(value).wrap());
-                    }
-                    ui.add_space(12.0);
+                    panel(ui, section.title, |rows| {
+                        for (label, value) in &section.rows {
+                            rows.fact(label, value);
+                        }
+                    });
                 }
             }
             Tab::Support => {
@@ -770,96 +1287,85 @@ impl App {
                     ("HP support", SUPPORT),
                     ("Privacy", PRIVACY),
                 ] {
-                    ui.strong(title);
-                    for &(label, target) in entries {
-                        link(ui, label, target, &mut self.error);
-                    }
-                    ui.add_space(12.0);
+                    panel(ui, title, |rows| {
+                        for &(label, target) in entries {
+                            open_row(rows, label, target, &mut self.error);
+                        }
+                    });
                 }
             }
         }
     }
 
     fn profiles_tab(&mut self, ui: &mut egui::Ui, out: &mut Vec<Change>) {
-        ui.label("Save the current settings under a name, then bring them back in one click.");
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.name)
-                    .hint_text("Profile name")
-                    .char_limit(40),
-            );
-        });
+        const APP: &str = "Applies while that app has the focus, then the previous settings \
+                           return. Also works while this window is closed.";
+        const WHEN: &str = "One profile can be set for battery and one for plugged in.";
         let mut save = None;
-        ui.horizontal(|ui| {
-            ui.label("While using:");
-            app_picker(ui, "new app", &mut self.app);
-        });
-        ui.horizontal(|ui| {
-            ui.label("Use it:");
-            when_picker(ui, "new", &mut self.when);
-            let name = self.name.trim().to_owned();
-            if ui
-                .add_enabled(!name.is_empty(), egui::Button::new("Save"))
-                .clicked()
-            {
-                if let Some(state) = &self.state {
+        let mut new = false;
+        panel(ui, "New profile", |rows| {
+            let hint = "Keeps the current settings under this name.";
+            rows.row("Name", hint, |ui| {
+                let name = egui::TextEdit::singleline(&mut self.name)
+                    .hint_text("Profile name")
+                    .align(egui::Align2::LEFT_CENTER)
+                    .char_limit(40);
+                ui.add_sized([240.0, 30.0], name);
+            });
+            rows.row("While using", APP, |ui| {
+                app_picker(ui, "new", &mut self.app)
+            });
+            rows.row("Use it", WHEN, |ui| when_picker(ui, "new", &mut self.when));
+            rows.row("", "", |ui| {
+                let name = self.name.trim();
+                let button = ui.add_enabled(!name.is_empty(), pill("Save profile"));
+                if let (true, Some(state)) = (button.clicked(), &self.state) {
                     save = Some(Profile {
-                        name,
+                        name: name.to_owned(),
                         when: self.when,
-                        app: self.app.take(),
+                        app: self.app.clone(),
                         changes: state.snapshot(),
                     });
-                    self.name.clear();
-                    self.when = When::Manual;
+                    new = true;
                 }
-            }
+            });
         });
-        ui.small(
-            "One profile can be set for battery and one for plugged in. \
-             A profile bound to an app applies while that app has the focus, then the \
-             previous settings return. The installed app also switches while this window is closed.",
-        );
-        ui.add_space(8.0);
         let mut remove = None;
         for profile in &self.saved {
-            ui.horizontal(|ui| {
-                if ui.button("Apply").clicked() {
-                    out.extend(profile.changes.iter().cloned());
+            panel(ui, &profile.name, |rows| {
+                let mut edited = profile.clone();
+                rows.row("While using", APP, |ui| {
+                    app_picker(ui, &profile.name, &mut edited.app);
+                });
+                rows.row("Use it", WHEN, |ui| {
+                    when_picker(ui, &profile.name, &mut edited.when);
+                });
+                if (&edited.app, edited.when) != (&profile.app, profile.when) {
+                    save = Some(edited);
                 }
-                if ui.button("Delete").clicked() {
-                    remove = Some(profile.name.clone());
-                }
-                let mut when = profile.when;
-                when_picker(ui, &profile.name, &mut when);
-                if when != profile.when {
-                    save = Some(Profile {
-                        when,
-                        ..profile.clone()
-                    });
-                }
-                ui.label(&profile.name);
+                rows.row("", "", |ui| {
+                    if ui.add(pill("Apply")).clicked() {
+                        out.extend(profile.changes.iter().cloned());
+                    }
+                    if ui.add(pill("Delete")).clicked() {
+                        remove = Some(profile.name.clone());
+                    }
+                });
             });
-            ui.horizontal(|ui| {
-                ui.label("While using:");
-                let mut app = profile.app.clone();
-                app_picker(ui, &profile.name, &mut app);
-                if app != profile.app {
-                    save = Some(Profile {
-                        app,
-                        ..profile.clone()
-                    });
-                }
-            });
-            ui.add_space(6.0);
         }
         let result = match (save, remove) {
             (Some(profile), _) => profiles::save(&profile),
             (None, Some(name)) => profiles::delete(&name),
             (None, None) => return,
         };
-        if let Err(err) = result {
-            self.error = Some(format!("Could not update profiles: {err}"));
+        if new && result.is_ok() {
+            self.name.clear();
+            self.app = None;
+            self.when = When::Manual;
         }
+        self.error = result
+            .err()
+            .map(|err| format!("Could not update profiles: {err}"));
         self.saved = profiles::list().unwrap_or_default();
     }
 }
@@ -902,13 +1408,21 @@ impl eframe::App for App {
         }
     }
 
+    // Also called while minimised.
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        // Putting settings back takes a moment; a new start must not find this window.
+        if ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        // Do not overwrite a slider while it is being dragged.
-        if !ui.input(|i| i.pointer.any_down()) {
-            while let Ok((state, error)) = self.states.try_recv() {
+        // Do not overwrite a slider while it is being dragged or let go.
+        if !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+            while let Ok((state, errors)) = self.states.try_recv() {
                 self.state = Some(state);
-                if error.is_some() {
-                    self.error = error;
+                if let Some(errors) = errors {
+                    self.error = (!errors.is_empty()).then(|| errors.join("\n"));
                 }
             }
         }
@@ -916,56 +1430,33 @@ impl eframe::App for App {
             self.device = device;
         }
         let mut changes = Vec::new();
-        egui::Frame::new().inner_margin(18.0).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if let Some(logo) = &self.logo {
-                    ui.add(egui::Image::new((logo.id(), egui::vec2(44.0, 44.0))));
-                }
-                ui.label(
-                    egui::RichText::new("HorsePower")
-                        .size(26.0)
-                        .strong()
-                        .color(ACCENT),
-                );
-            });
-            let Some(state) = &self.state else {
-                ui.label("Reading this PC...");
-                return;
-            };
-            let source = if state.on_ac {
-                "plugged in"
-            } else {
-                "on battery"
-            };
-            let battery = state
-                .battery
-                .map_or(String::new(), |percent| format!("Battery {percent}%, "));
-            ui.label(format!("{battery}{source}"));
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                for (tab, label) in [
-                    (Tab::Performance, "Performance"),
-                    (Tab::Audio, "Audio"),
-                    (Tab::Display, "Display"),
-                    (Tab::Battery, "Battery"),
-                    (Tab::Profiles, "Profiles"),
-                    (Tab::Device, "Device"),
-                    (Tab::Support, "Support"),
-                ] {
-                    ui.selectable_value(&mut self.tab, tab, label);
-                }
-            });
-            ui.separator();
-            // Full width, so the scroll bar stays at the window's edge.
-            let area = egui::ScrollArea::vertical().auto_shrink([false, true]);
-            area.show(ui, |ui| {
-                self.settings_tab(ui, &mut changes);
+        let back = self.navigation(ui);
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(BACKGROUND)
+                    .inner_margin(egui::Margin::symmetric(24, 6)),
+            )
+            .show(ui, |ui| {
+                // Keep hardware errors visible while the controls scroll.
                 if let Some(err) = &self.error {
-                    ui.add_space(8.0);
                     ui.colored_label(ui.visuals().error_fg_color, err);
                 }
+                // Each page keeps its own place.
+                let page = self.tab.map_or("dashboard", Tab::label);
+                egui::ScrollArea::vertical()
+                    .id_salt(page)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| match self.tab {
+                        Some(tab) => self.settings_tab(tab, ui, &mut changes),
+                        None => self.dashboard(ui),
+                    });
             });
-        });
+        // Only now, so that a number typed just before the click still counts.
+        if back {
+            self.tab = None;
+            ui.ctx().request_repaint();
+        }
         if !changes.is_empty() {
             self.error = None;
             if self.commands.send(changes).is_err() {
@@ -997,7 +1488,20 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     // Held until exit, after the worker has put everything back.
-    let _open = instance::Named::create(instance::WINDOW);
+    let start = Instant::now();
+    let _open = loop {
+        let open = instance::Named::create(instance::WINDOW);
+        let taken = open.as_ref().is_some_and(|(_, existed)| *existed);
+        if !taken || start.elapsed() > Duration::from_secs(10) {
+            break open;
+        }
+        if foreground::show_other_instance() {
+            return Ok(());
+        }
+        // Still opening, or closing. Let go of the name, to see when it is free.
+        drop(open);
+        std::thread::sleep(Duration::from_millis(100));
+    };
     let icon = eframe::icon_data::from_png_bytes(LOGO).unwrap_or_default();
     let header = egui::ColorImage::from_rgba_unmultiplied(
         [icon.width as usize, icon.height as usize],
@@ -1006,8 +1510,8 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_icon(icon)
-            .with_inner_size([440.0, 640.0])
-            .with_min_inner_size([360.0, 420.0]),
+            .with_inner_size([780.0, 640.0])
+            .with_min_inner_size([610.0, 420.0]),
         ..Default::default()
     };
     eframe::run_native(
@@ -1021,7 +1525,7 @@ fn main() -> eframe::Result {
             });
             let (commands, command_queue) = channel();
             let (state_sender, states) = channel();
-            theme(&context.egui_ctx);
+            widgets::theme(&context.egui_ctx);
             let window = context.egui_ctx.clone();
             let worker = std::thread::spawn(move || worker(command_queue, state_sender, window));
             let (device_sender, device_reader) = channel();
@@ -1036,13 +1540,30 @@ fn main() -> eframe::Result {
                 state: None,
                 error: None,
                 logo,
-                tab: Tab::Performance,
+                notebook: eframe::icon_data::from_png_bytes(include_bytes!(
+                    "../../assets/notebook-hero.png"
+                ))
+                .ok()
+                .map(|hero| {
+                    let pixels = egui::ColorImage::from_rgba_unmultiplied(
+                        [hero.width as usize, hero.height as usize],
+                        &hero.rgba,
+                    );
+                    context.egui_ctx.load_texture(
+                        "notebook-hero",
+                        pixels,
+                        egui::TextureOptions::LINEAR,
+                    )
+                }),
+                tab: None,
                 name: String::new(),
                 when: When::Manual,
                 app: None,
                 saved: profiles::list().unwrap_or_default(),
                 worker: Some(worker),
                 dimmer: None,
+                external_displays: external_display::Controls::new(context.egui_ctx.clone()),
+                mic_mode: noise::MODES[0].0,
                 device_reader,
                 device: Vec::new(),
             }))

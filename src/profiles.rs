@@ -2,46 +2,15 @@
 //! HKLM\SOFTWARE\HorsePower\Profiles\<user SID>. The elevated app applies them
 //! by itself, so they live where only an administrator can write.
 
-use windows::core::{Result, BOOL, HSTRING, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{
-    CloseHandle, LocalFree, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, HANDLE, HLOCAL,
-};
-use windows::Win32::Security::{GetTokenInformation, TokenUser, PSID, TOKEN_QUERY, TOKEN_USER};
+use windows::core::{Result, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegEnumValueW, RegSetValueExW, HKEY,
     HKEY_LOCAL_MACHINE, REG_SZ,
 };
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
+use crate::account::Sid;
 use crate::settings::{Profile, When};
-
-windows::core::link!("advapi32.dll" "system" fn ConvertSidToStringSidW(sid: PSID, text: *mut PWSTR) -> BOOL);
-
-/// The key for the account this process runs as.
-fn path() -> Result<String> {
-    unsafe {
-        let mut token = HANDLE::default();
-        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
-        // u64 keeps TOKEN_USER aligned; it and the largest SID fit.
-        let mut buffer = [0u64; 16];
-        let mut length = 0;
-        let read = GetTokenInformation(
-            token,
-            TokenUser,
-            Some(buffer.as_mut_ptr().cast()),
-            std::mem::size_of_val(&buffer) as u32,
-            &mut length,
-        );
-        let _ = CloseHandle(token);
-        read?;
-        let user = &*buffer.as_ptr().cast::<TOKEN_USER>();
-        let mut text = PWSTR::null();
-        ConvertSidToStringSidW(user.User.Sid, &mut text).ok()?;
-        let sid = text.to_string();
-        let _ = LocalFree(Some(HLOCAL(text.0.cast())));
-        Ok(format!(r"SOFTWARE\HorsePower\Profiles\{}", sid?))
-    }
-}
 
 struct Key(HKEY);
 
@@ -49,6 +18,11 @@ impl Drop for Key {
     fn drop(&mut self) {
         let _ = unsafe { RegCloseKey(self.0) };
     }
+}
+
+fn path() -> Result<String> {
+    let account = Sid::user()?.text()?;
+    Ok(format!(r"SOFTWARE\HorsePower\Profiles\{account}"))
 }
 
 fn key() -> Result<Key> {

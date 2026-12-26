@@ -8,8 +8,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetForegroundWindow, GetWindow, GetWindowLongW,
-    GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, GW_OWNER,
-    WS_EX_TOOLWINDOW,
+    GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible, SwitchToThisWindow,
+    GWL_EXSTYLE, GW_OWNER, WS_EX_TOOLWINDOW,
 };
 
 use crate::settings::app_name;
@@ -23,7 +23,7 @@ fn process(window: HWND) -> u32 {
     id
 }
 
-fn exe(id: u32) -> Option<String> {
+fn path(id: u32) -> Option<String> {
     let mut path = [0u16; 1024];
     let mut length = path.len() as u32;
     unsafe {
@@ -37,8 +37,11 @@ fn exe(id: u32) -> Option<String> {
         let _ = CloseHandle(handle);
         result.ok()?;
     }
-    let path = String::from_utf16_lossy(&path[..length as usize]);
-    path.rsplit('\\').next().map(str::to_lowercase)
+    Some(String::from_utf16_lossy(&path[..length as usize]))
+}
+
+fn exe(id: u32) -> Option<String> {
+    path(id)?.rsplit('\\').next().map(str::to_lowercase)
 }
 
 unsafe extern "system" fn hosted(window: HWND, found: LPARAM) -> BOOL {
@@ -76,22 +79,47 @@ pub fn current() -> Option<String> {
     owner(window)
 }
 
-unsafe extern "system" fn collect(window: HWND, list: LPARAM) -> BOOL {
-    // SAFETY: `list` points at the caller's Vec for the whole enumeration.
-    let list = unsafe { &mut *(list.0 as *mut Vec<String>) };
+/// Whether it is an app's own window, on screen or minimised.
+fn shown(window: HWND) -> bool {
     let mut cloaked = 0u32;
-    let shown = unsafe {
+    unsafe {
         let _ = DwmGetWindowAttribute(window, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), 4);
         IsWindowVisible(window).as_bool()
             && cloaked == 0
             && GetWindowTextLengthW(window) > 0
             && GetWindow(window, GW_OWNER).map_or(true, |o| o.is_invalid())
             && GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 == 0
-    };
-    if shown {
+    }
+}
+
+unsafe extern "system" fn collect(window: HWND, list: LPARAM) -> BOOL {
+    // SAFETY: `list` points at the caller's Vec for the whole enumeration.
+    let list = unsafe { &mut *(list.0 as *mut Vec<String>) };
+    if shown(window) {
         list.extend(owner(window));
     }
     TRUE
+}
+
+unsafe extern "system" fn other_instance(window: HWND, found: LPARAM) -> BOOL {
+    // SAFETY: `found` points at the caller's Option for the whole enumeration.
+    let found = unsafe { &mut *(found.0 as *mut Option<HWND>) };
+    let (id, own) = (process(window), std::process::id());
+    if id != own && shown(window) && path(id).is_some_and(|other| Some(other) == path(own)) {
+        *found = Some(window);
+    }
+    BOOL::from(found.is_none())
+}
+
+/// Brings the window of another process of this same exe to the front, if any.
+pub fn show_other_instance() -> bool {
+    let mut found = None::<HWND>;
+    let pointer = LPARAM(&mut found as *mut _ as isize);
+    let _ = unsafe { EnumWindows(Some(other_instance), pointer) };
+    let Some(window) = found else { return false };
+    // Unlike SetForegroundWindow this also works for a process that a task started.
+    unsafe { SwitchToThisWindow(window, true) };
+    true
 }
 
 /// Exe names of the apps with a window on screen or minimised.

@@ -140,28 +140,44 @@ pub enum BiosSwitch {
     BatteryExtender,
 }
 
+/// The BIOS switches. `None` for one that cannot be read.
+#[derive(Clone, Default, PartialEq)]
+pub struct BiosSwitches {
+    pub fan: Option<bool>,
+    pub extender: Option<bool>,
+    /// What the battery extender is doing, in the BIOS's words.
+    pub extender_status: Option<String>,
+}
+
+impl BiosSwitches {
+    /// Together, because HP's provider lists every BIOS setting for each query.
+    pub fn read() -> Self {
+        const STATUS: &str = "Adaptive Battery Extender Status";
+        let (fan, extender) = (BiosSwitch::FanAlwaysOn, BiosSwitch::BatteryExtender);
+        let query = format!(
+            "SELECT * FROM HP_BIOSEnumeration WHERE Name='{}' OR Name='{}' OR Name='{STATUS}'",
+            fan.name(),
+            extender.name(),
+        );
+        let rows = connect(r"root\HP\InstrumentedBIOS")
+            .and_then(|services| all(&services, &query))
+            .unwrap_or_default();
+        let value = |name| text(&get(row_named(&rows, name)?, "CurrentValue").ok()?).ok();
+        let on = |switch: BiosSwitch| value(switch.name()).map(|value| value == "Enable");
+        Self {
+            fan: on(fan),
+            extender: on(extender),
+            extender_status: value(STATUS),
+        }
+    }
+}
+
 impl BiosSwitch {
     pub fn name(self) -> &'static str {
         match self {
             Self::FanAlwaysOn => "Fan Always On",
             Self::BatteryExtender => "Adaptive Battery Extender",
         }
-    }
-
-    /// Fan always on and the battery extender, `None` for one that cannot be read.
-    /// Together, because HP's provider lists every BIOS setting for each query.
-    pub fn read_all() -> [Option<bool>; 2] {
-        let switches = [Self::FanAlwaysOn, Self::BatteryExtender];
-        let [fan, extender] = switches.map(Self::name);
-        let query =
-            format!("SELECT * FROM HP_BIOSEnumeration WHERE Name='{fan}' OR Name='{extender}'");
-        let rows = connect(r"root\HP\InstrumentedBIOS")
-            .and_then(|services| all(&services, &query))
-            .unwrap_or_default();
-        switches.map(|switch| {
-            let value = get(row_named(&rows, switch.name())?, "CurrentValue").ok()?;
-            Some(text(&value).ok()? == "Enable")
-        })
     }
 
     pub fn write(self, on: bool) -> Result<()> {
