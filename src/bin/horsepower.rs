@@ -487,8 +487,6 @@ impl App {
                     &mut flags,
                 );
                 out.extend(flags.drain(..).map(Change::BatteryExtender));
-                ui.add_space(8.0);
-                ui.label("myHP's 80% charge limit is not in HorsePower yet.");
             }
             Tab::Profiles => self.profiles_tab(ui, out),
         }
