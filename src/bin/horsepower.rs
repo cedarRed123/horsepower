@@ -225,7 +225,9 @@ fn battery_health() -> Option<u8> {
     (design > 0).then(|| (full * 100 / design).min(100) as u8)
 }
 
-fn read(bios: Option<&bios::Bios>) -> State {
+/// `switches` are the BIOS switches if already known, as those are slow to read.
+fn read(bios: Option<&bios::Bios>, switches: Option<[Option<bool>; 2]>) -> State {
+    let [fan, extender] = switches.unwrap_or_else(BiosSwitch::read_all);
     let mut power = SYSTEM_POWER_STATUS::default();
     let battery = unsafe { GetSystemPowerStatus(&mut power) }
         .ok()
@@ -253,8 +255,8 @@ fn read(bios: Option<&bios::Bios>) -> State {
         brightness: display::brightness().ok(),
         hdr: display::hdr(),
         gestures: touchpad::gestures().ok(),
-        fan: BiosSwitch::FanAlwaysOn.read().ok(),
-        extender: BiosSwitch::BatteryExtender.read().ok(),
+        fan,
+        extender,
     }
 }
 
@@ -286,13 +288,19 @@ fn apply(bios: Option<&bios::Bios>, change: &Change) -> Result<(), String> {
     }
 }
 
-fn apply_all(bios: Option<&bios::Bios>, changes: &[Change]) -> Option<String> {
+/// Skips what is in `current`, the settings this PC has now, so profiles apply
+/// quietly. Reading everything takes a while, so that is done once, by the caller.
+fn apply_all(
+    bios: Option<&bios::Bios>,
+    changes: &[Change],
+    mut current: Vec<Change>,
+) -> Option<String> {
     let mut failed = Vec::new();
     for change in changes {
-        // Skip what this PC already has, so profiles apply quietly.
-        if changes.len() > 1 && read(bios).snapshot().contains(change) {
+        if current.contains(change) {
             continue;
         }
+        current.retain(|old| !change.unsettles(old));
         if let Err(err) = apply(bios, change) {
             failed.push(err);
         }
@@ -307,16 +315,16 @@ struct Active {
 }
 
 fn enter(bios: Option<&bios::Bios>, profile: Profile) -> (Active, Option<String>) {
-    let state = read(bios);
+    let state = read(bios, None);
     let mut current = state.snapshot();
     current.extend(state.extender.map(Change::BatteryExtender));
-    let before = settings::overwritten(&current, &profile.changes);
-    let error = apply_all(bios, &profile.changes);
+    let before = settings::altered(&current, &profile.changes);
+    let error = apply_all(bios, &profile.changes, current);
     (Active { profile, before }, error)
 }
 
 fn leave(bios: Option<&bios::Bios>, active: &mut Option<Active>) -> Option<String> {
-    apply_all(bios, &active.take()?.before)
+    apply_all(bios, &active.take()?.before, Vec::new())
 }
 
 fn on_ac() -> Option<bool> {
@@ -392,7 +400,8 @@ impl Switcher {
                 // Underneath an app profile, so leaving the app keeps the power one.
                 let app = self.active.as_ref().map(|a| a.profile.clone());
                 errors.extend(leave(bios, &mut self.active));
-                errors.extend(apply_all(bios, &profile.changes));
+                let current = read(bios, None).snapshot();
+                errors.extend(apply_all(bios, &profile.changes, current));
                 if let Some(app) = app {
                     let (entered, error) = enter(bios, app);
                     self.active = Some(entered);
@@ -466,7 +475,9 @@ fn worker(
     let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok() };
     let bios = com.ok().and_then(|()| bios::Bios::connect().ok());
     let bios = bios.as_ref();
-    send(read(bios), None);
+    let state = read(bios, None);
+    let mut switches = [state.fan, state.extender];
+    send(state, None);
     let mut read_at = Instant::now();
     // Not ours until the background process has put its own changes back.
     let mut switching = instance::Switching::new();
@@ -482,7 +493,14 @@ fn worker(
                 return;
             }
         };
-        let mut errors: Vec<String> = apply_all(bios, &changes).into_iter().collect();
+        // Only a change made here is expected to move the BIOS switches.
+        let known = (!changes.iter().any(Change::in_bios)).then_some(switches);
+        let current = if changes.len() > 1 {
+            read(bios, known).snapshot()
+        } else {
+            Vec::new()
+        };
+        let mut errors: Vec<String> = apply_all(bios, &changes, current).into_iter().collect();
         let mut switched = false;
         if switching.as_mut().is_some_and(|s| s.acquire()) {
             let switcher = switcher.get_or_insert_with(Switcher::new);
@@ -494,7 +512,8 @@ fn worker(
         if changes.is_empty() && !switched && read_at.elapsed() < Duration::from_secs(3) {
             continue;
         }
-        let state = read(bios);
+        let state = read(bios, known.filter(|_| !switched));
+        switches = [state.fan, state.extender];
         read_at = Instant::now();
         send(state, (!errors.is_empty()).then(|| errors.join("\n")));
     }
@@ -937,7 +956,9 @@ impl eframe::App for App {
                 }
             });
             ui.separator();
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            // Full width, so the scroll bar stays at the window's edge.
+            let area = egui::ScrollArea::vertical().auto_shrink([false, true]);
+            area.show(ui, |ui| {
                 self.settings_tab(ui, &mut changes);
                 if let Some(err) = &self.error {
                     ui.add_space(8.0);

@@ -22,7 +22,7 @@ This is an unofficial personal project. It is not affiliated with, or endorsed b
 | Device | Model, product and serial number, BIOS version, system board, processor, Windows, memory, graphics and audio devices, read locally |
 | Support | Diagnostics (HP audio check and operating system check, Windows memory test, HP performance tune-up, which deletes temporary files, HP Support Assistant, HP's hardware diagnostics page), HP warranty and support pages, and privacy links. Web pages, Windows settings and Store apps open through Explorer, so they do not inherit administrator rights. HP's two test programs and the Windows memory test need those rights and are started directly. The tune-up also asks for them, but is opened through Explorer so that Windows prompts you first |
 
-The window also shows battery level and power source, and re-reads the settings every few seconds.
+The window also shows battery level and power source, and re-reads the settings every few seconds. The two BIOS switches are slow to read, so those are only read when it starts, when one is changed here and when a profile applies.
 
 Battery, plugged-in and app profiles switch by themselves. Those switches can write BIOS settings without a click. Leaving an app, or closing HorsePower, puts back the settings its profile overwrote, except ones you changed in HorsePower meanwhile.
 

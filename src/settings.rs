@@ -112,11 +112,12 @@ pub fn app_name(value: &str) -> Option<String> {
         .then_some(name)
 }
 
-/// The entries of `current` that applying `touched` would overwrite.
-pub fn overwritten(current: &[Change], touched: &[Change]) -> Vec<Change> {
+/// The entries of `current` that applying `touched` would alter.
+pub fn altered(current: &[Change], touched: &[Change]) -> Vec<Change> {
+    let new: Vec<_> = touched.iter().filter(|t| !current.contains(t)).collect();
     current
         .iter()
-        .filter(|c| touched.iter().any(|t| t.overwrites(c)))
+        .filter(|c| new.iter().any(|t| t.unsettles(c)))
         .cloned()
         .collect()
 }
@@ -145,6 +146,25 @@ impl Change {
         }
     }
 
+    /// Overwrites it, or may: a power plan can bring its own brightness and power
+    /// mode, and each audio device has its own volume.
+    pub fn unsettles(&self, other: &Self) -> bool {
+        self.overwrites(other)
+            || match (self, other) {
+                (Self::Plan(_), Self::PowerMode(_) | Self::Brightness(_)) => true,
+                (
+                    Self::Device { mic: a, .. },
+                    Self::Volume { mic: b, .. } | Self::Mute { mic: b, .. },
+                ) => a == b,
+                _ => false,
+            }
+    }
+
+    /// Whether it is one of the BIOS switches.
+    pub fn in_bios(&self) -> bool {
+        matches!(self, Self::FanAlwaysOn(_) | Self::BatteryExtender(_))
+    }
+
     pub fn encode(&self) -> String {
         let side = |mic: &bool| if *mic { "mic" } else { "speaker" };
         match self {
@@ -162,7 +182,7 @@ impl Change {
         }
     }
 
-    /// Saved profiles are user-writable, so anything unexpected is dropped.
+    /// Anything unexpected is dropped.
     pub fn decode(line: &str) -> Option<Self> {
         let (key, value) = line.split_once('=')?;
         let audio = |mic: bool, what: &str| match what {
@@ -274,7 +294,7 @@ mod tests {
     }
 
     #[test]
-    fn restores_only_what_a_profile_overwrites() {
+    fn restores_only_what_a_profile_alters() {
         let volume = |mic, percent| Change::Volume { mic, percent };
         let current = [
             Change::Mode(1),
@@ -284,9 +304,19 @@ mod tests {
             Change::Hdr(false),
         ];
         assert_eq!(
-            overwritten(&current, &[Change::Mode(0), volume(true, 10)]),
+            altered(&current, &[Change::Mode(0), volume(true, 10)]),
             [Change::Mode(1), Change::PowerMode(1), volume(true, 80)]
         );
+        // The profile's plan is new, its volume is not.
+        assert_eq!(
+            altered(&current, &[Change::Plan(7), volume(false, 30)]),
+            [Change::PowerMode(1)]
+        );
+        let speaker = Change::Device {
+            mic: false,
+            id: "a".into(),
+        };
+        assert_eq!(altered(&current, &[speaker]), [volume(false, 30)]);
     }
 
     #[test]

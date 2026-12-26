@@ -125,6 +125,14 @@ pub fn call(
     }
 }
 
+fn row_named<'a>(rows: &'a [IWbemClassObject], name: &str) -> Option<&'a IWbemClassObject> {
+    rows.iter().find(|row| {
+        get(row, "Name")
+            .and_then(|n| text(&n))
+            .is_ok_and(|n| n == name)
+    })
+}
+
 /// HP BIOS switches this app may touch. Nothing else in the BIOS is reachable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BiosSwitch {
@@ -140,16 +148,20 @@ impl BiosSwitch {
         }
     }
 
-    pub fn read(self) -> Result<bool> {
-        let services = connect(r"root\HP\InstrumentedBIOS")?;
-        let row = first(
-            &services,
-            &format!(
-                "SELECT * FROM HP_BIOSEnumeration WHERE Name='{}'",
-                self.name()
-            ),
-        )?;
-        Ok(text(&get(&row, "CurrentValue")?)? == "Enable")
+    /// Fan always on and the battery extender, `None` for one that cannot be read.
+    /// Together, because HP's provider lists every BIOS setting for each query.
+    pub fn read_all() -> [Option<bool>; 2] {
+        let switches = [Self::FanAlwaysOn, Self::BatteryExtender];
+        let [fan, extender] = switches.map(Self::name);
+        let query =
+            format!("SELECT * FROM HP_BIOSEnumeration WHERE Name='{fan}' OR Name='{extender}'");
+        let rows = connect(r"root\HP\InstrumentedBIOS")
+            .and_then(|services| all(&services, &query))
+            .unwrap_or_default();
+        switches.map(|switch| {
+            let value = get(row_named(&rows, switch.name())?, "CurrentValue").ok()?;
+            Some(text(&value).ok()? == "Enable")
+        })
     }
 
     pub fn write(self, on: bool) -> Result<()> {
