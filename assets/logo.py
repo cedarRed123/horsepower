@@ -1,12 +1,4 @@
 # Builds horsepower.svg, .png and .ico. Needs Microsoft Edge for rasterising.
-#
-# Borrowed artwork (both are trademarks of their owners, whatever the copyright licence):
-# - h, p and circle: the paths and transforms of "HP logo 2012.svg", by HP Inc., listed as public domain.
-#   https://commons.wikimedia.org/wiki/File:HP_logo_2012.svg
-# - gear: "Rust programming language black logo.svg" without the R, by the Rust Foundation, CC BY 4.0
-#   (https://creativecommons.org/licenses/by/4.0/). Changed here: R removed, recoloured, given depth.
-#   https://commons.wikimedia.org/wiki/File:Rust_programming_language_black_logo.svg
-# The horse is drawn for this project.
 import struct,subprocess,pathlib,zlib
 HP_A='m 0,0 c 0,14.524 -11.773,26.297 -26.297,26.297 -0.396,0 -0.79,-0.01 -1.182,-0.028 l -5.379,-14.784 4.685,0 c 2.787,0 4.289,-2.146 3.335,-4.767 l -6.635,-18.234 -5.571,10e-4 7.12,19.544 -4.189,0 -7.12,-19.544 -5.573,0 8.372,23 10e-4,0 5.036,13.841 C -44.471,22.228 -52.594,12.063 -52.594,0 c 0,-12.421 8.613,-22.83 20.192,-25.583 l 4.88,13.411 0.004,0 8.609,23.657 10.261,0 c 2.79,0 4.291,-2.146 3.337,-4.767 l -5.83,-16.015 c -0.444,-1.22 -1.869,-2.218 -3.167,-2.218 l -7.396,0 -5.374,-14.77 c 0.259,-0.007 0.52,-0.012 0.781,-0.012 C -11.773,-26.297 0,-14.523 0,0'
 HP_B='m 0,0 -4.187,0 -5.864,-16.089 4.187,0 L 0,0'
