@@ -47,6 +47,15 @@ pub fn write(options: Options) -> Result<()> {
     key.set_number("StartMinimised", options.start_minimised.into())
 }
 
+/// Whether this PC has passed the compatibility check.
+pub fn compatible() -> bool {
+    key().is_ok_and(|key| key.number("Compatible") == Some(1))
+}
+
+pub fn set_compatible() -> Result<()> {
+    key()?.set_number("Compatible", 1)
+}
+
 /// Whether HorsePower starts at sign-in. `None` if it is not installed.
 pub fn starts_with_windows() -> Option<bool> {
     tasks::enabled(TASK).ok()

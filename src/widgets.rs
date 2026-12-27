@@ -42,6 +42,7 @@ pub mod icon {
     pub const LAPTOP: &str = "\u{e7f8}";
     pub const HELP: &str = "\u{e897}";
     pub const GEAR: &str = "\u{e713}";
+    pub const WARNING: &str = "\u{e7ba}";
     pub const POWER: &str = "\u{e7e8}";
 }
 

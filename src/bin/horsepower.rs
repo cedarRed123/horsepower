@@ -7,6 +7,8 @@ mod account;
 mod audio;
 #[path = "../bios.rs"]
 mod bios;
+#[path = "../compatibility.rs"]
+mod compatibility;
 #[path = "../device.rs"]
 mod device;
 #[path = "../dim.rs"]
@@ -61,10 +63,11 @@ mod wmi;
 
 use std::ffi::OsString;
 use std::process::Command;
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use compatibility::Problem;
 use eframe::egui;
 use links::Target;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -675,6 +678,10 @@ fn open_window() {
 /// No window but the tray icon. Ends when Exit is chosen there, or with a window
 /// that does not close to the tray.
 fn background(at_sign_in: bool) {
+    // The check needs the window, so nothing runs before that has been opened.
+    if !options::compatible() {
+        return;
+    }
     let Some((_only, false)) = instance::Named::create(instance::BACKGROUND) else {
         return;
     };
@@ -1012,6 +1019,57 @@ fn bands(ui: &mut egui::Ui, gains: &mut [i8; dts::BANDS.len()]) -> bool {
 }
 
 impl App {
+    /// Starts reading this PC and, from then on, switching profiles.
+    fn new(
+        context: &egui::Context,
+        logo: Option<egui::TextureHandle>,
+        starts_with_windows: Option<bool>,
+    ) -> Self {
+        let (commands, command_queue) = channel();
+        let (state_sender, states) = channel();
+        let window = context.clone();
+        let worker = std::thread::spawn(move || worker(command_queue, state_sender, window));
+        let (device_sender, device_reader) = channel();
+        let window = context.clone();
+        std::thread::spawn(move || {
+            let _ = device_sender.send(device::read());
+            window.request_repaint();
+        });
+        Self {
+            commands,
+            states,
+            state: None,
+            error: None,
+            logo,
+            notebook: eframe::icon_data::from_png_bytes(include_bytes!(
+                "../../assets/notebook-hero.png"
+            ))
+            .ok()
+            .map(|hero| {
+                let pixels = egui::ColorImage::from_rgba_unmultiplied(
+                    [hero.width as usize, hero.height as usize],
+                    &hero.rgba,
+                );
+                context.load_texture("notebook-hero", pixels, egui::TextureOptions::LINEAR)
+            }),
+            tab: None,
+            name: String::new(),
+            when: When::Manual,
+            app: None,
+            saved: profiles::list().unwrap_or_default(),
+            worker: Some(worker),
+            dimmer: None,
+            external_displays: external_display::Controls::new(context.clone()),
+            hp_software: hp_software::Controls::new(context.clone()),
+            mic_mode: noise::MODES[0].0,
+            device_reader,
+            device: Vec::new(),
+            options: options::read(),
+            starts_with_windows,
+            to_tray: false,
+        }
+    }
+
     /// Whether Back was clicked.
     fn navigation(&self, ui: &mut egui::Ui) -> bool {
         let mut back = false;
@@ -1499,10 +1557,6 @@ fn app_picker(ui: &mut egui::Ui, id: &str, app: &mut Option<String>) {
 }
 
 impl eframe::App for App {
-    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
-        BACKGROUND.to_normalized_gamma_f32()
-    }
-
     /// Closing waits for the worker to put back what an app profile changed.
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.commands = channel().0;
@@ -1582,6 +1636,140 @@ impl eframe::App for App {
     }
 }
 
+/// What the window shows. HorsePower itself does not run, and changes nothing, until
+/// this PC has passed the compatibility check once.
+enum Stage {
+    Checking(Receiver<Vec<Problem>>),
+    Blocked(Vec<Problem>),
+    Open(Box<App>),
+}
+
+struct Gate {
+    stage: Stage,
+    logo: Option<egui::TextureHandle>,
+    starts_with_windows: Option<bool>,
+}
+
+impl Gate {
+    fn new(
+        context: &egui::Context,
+        logo: Option<egui::TextureHandle>,
+        starts_with_windows: Option<bool>,
+    ) -> Self {
+        let stage = if options::compatible() {
+            let app = App::new(context, logo.clone(), starts_with_windows);
+            Stage::Open(Box::new(app))
+        } else {
+            let (sender, result) = channel();
+            let window = context.clone();
+            std::thread::spawn(move || {
+                let _ = sender.send(compatibility::check());
+                window.request_repaint();
+            });
+            Stage::Checking(result)
+        };
+        Self {
+            stage,
+            logo,
+            starts_with_windows,
+        }
+    }
+
+    fn update(&mut self, context: &egui::Context) {
+        let Stage::Checking(result) = &self.stage else {
+            return;
+        };
+        let problems = match result.try_recv() {
+            Ok(problems) => problems,
+            Err(TryRecvError::Empty) => {
+                // Also notices a check that ended without a result.
+                context.request_repaint_after(Duration::from_secs(1));
+                return;
+            }
+            Err(TryRecvError::Disconnected) => vec![Problem {
+                feature: "Compatibility check",
+                error: "It stopped before it was done.".to_owned(),
+            }],
+        };
+        self.stage = if problems.is_empty() {
+            // If this cannot be saved, the check runs again next time.
+            let _ = options::set_compatible();
+            let app = App::new(context, self.logo.clone(), self.starts_with_windows);
+            Stage::Open(Box::new(app))
+        } else {
+            Stage::Blocked(problems)
+        };
+    }
+}
+
+/// Instead of the app. The only way on is to close the window.
+fn blocked(ui: &mut egui::Ui, problems: &[Problem]) {
+    panel(ui, "This PC is not fully compatible", |rows| {
+        rows.full(|ui| {
+            ui.horizontal(|ui| {
+                let colour = ui.visuals().error_fg_color;
+                ui.label(egui::RichText::new(icon::WARNING).size(32.0).color(colour));
+                let text = "HorsePower cannot be used here, because these features failed the \
+                            check. No settings were changed. The check runs again the next time \
+                            you open HorsePower.";
+                ui.add(egui::Label::new(text).wrap());
+            });
+        });
+        for problem in problems {
+            rows.fact(problem.feature, &problem.error);
+        }
+        rows.full(|ui| {
+            if ui.add(pill("Close HorsePower")).clicked() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        });
+    });
+}
+
+impl eframe::App for Gate {
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        BACKGROUND.to_normalized_gamma_f32()
+    }
+
+    fn on_exit(&mut self, context: Option<&eframe::glow::Context>) {
+        if let Stage::Open(app) = &mut self.stage {
+            app.on_exit(context);
+        }
+    }
+
+    fn logic(&mut self, context: &egui::Context, frame: &mut eframe::Frame) {
+        self.update(context);
+        if let Stage::Open(app) = &mut self.stage {
+            app.logic(context, frame);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let problems = match &mut self.stage {
+            Stage::Open(app) => return app.ui(ui, frame),
+            Stage::Checking(_) => None,
+            Stage::Blocked(problems) => Some(problems),
+        };
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(BACKGROUND).inner_margin(24.0))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| match problems {
+                        Some(problems) => blocked(ui, problems),
+                        None => panel(ui, "Checking this PC", |rows| {
+                            rows.full(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label("Testing whether every feature works here. This is done once.");
+                                });
+                            });
+                        }),
+                    });
+            });
+    }
+}
+
 fn main() -> eframe::Result {
     // Elevated: never load a DLL from PATH or the current folder.
     if unsafe {
@@ -1638,8 +1826,6 @@ fn main() -> eframe::Result {
                     .egui_ctx
                     .load_texture("logo", header, egui::TextureOptions::LINEAR)
             });
-            let (commands, command_queue) = channel();
-            let (state_sender, states) = channel();
             widgets::theme(&context.egui_ctx);
             let starts_with_windows = options::starts_with_windows();
             if let (Some(_), Ok(handle)) = (starts_with_windows, context.window_handle()) {
@@ -1647,51 +1833,8 @@ fn main() -> eframe::Result {
                     let _ = taskbar::identify(HWND(window.hwnd.get() as *mut _));
                 }
             }
-            let window = context.egui_ctx.clone();
-            let worker = std::thread::spawn(move || worker(command_queue, state_sender, window));
-            let (device_sender, device_reader) = channel();
-            let window = context.egui_ctx.clone();
-            std::thread::spawn(move || {
-                let _ = device_sender.send(device::read());
-                window.request_repaint();
-            });
-            Ok(Box::new(App {
-                commands,
-                states,
-                state: None,
-                error: None,
-                logo,
-                notebook: eframe::icon_data::from_png_bytes(include_bytes!(
-                    "../../assets/notebook-hero.png"
-                ))
-                .ok()
-                .map(|hero| {
-                    let pixels = egui::ColorImage::from_rgba_unmultiplied(
-                        [hero.width as usize, hero.height as usize],
-                        &hero.rgba,
-                    );
-                    context.egui_ctx.load_texture(
-                        "notebook-hero",
-                        pixels,
-                        egui::TextureOptions::LINEAR,
-                    )
-                }),
-                tab: None,
-                name: String::new(),
-                when: When::Manual,
-                app: None,
-                saved: profiles::list().unwrap_or_default(),
-                worker: Some(worker),
-                dimmer: None,
-                external_displays: external_display::Controls::new(context.egui_ctx.clone()),
-                hp_software: hp_software::Controls::new(context.egui_ctx.clone()),
-                mic_mode: noise::MODES[0].0,
-                device_reader,
-                device: Vec::new(),
-                options: options::read(),
-                starts_with_windows,
-                to_tray: false,
-            }))
+            let gate = Gate::new(&context.egui_ctx, logo, starts_with_windows);
+            Ok(Box::new(gate))
         }),
     )
 }

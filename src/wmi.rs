@@ -163,7 +163,12 @@ impl BiosSwitches {
             .and_then(|services| all(&services, &query))
             .unwrap_or_default();
         let value = |name| text(&get(row_named(&rows, name)?, "CurrentValue").ok()?).ok();
-        let on = |switch: BiosSwitch| value(switch.name()).map(|value| value == "Enable");
+        // Another wording is not one that `write` could set.
+        let on = |switch: BiosSwitch| match value(switch.name())?.as_str() {
+            "Enable" => Some(true),
+            "Disable" => Some(false),
+            _ => None,
+        };
         Self {
             fan: on(fan),
             extender: on(extender),

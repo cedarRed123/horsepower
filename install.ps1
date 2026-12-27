@@ -89,3 +89,4 @@ $s.Save()
 # Replaces the earlier script-menu shortcut.
 Remove-Item "$programs\HP Performance.lnk" -ErrorAction SilentlyContinue
 "Installed $exe for $user"
+'Open HorsePower from the Start menu. The first time, it checks that this PC is compatible.'

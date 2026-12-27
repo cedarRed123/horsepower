@@ -8,6 +8,17 @@ A small Windows app written in Rust that replaces the myHP settings I use on an 
 
 This is an unofficial personal project. It is not affiliated with, or endorsed by, HP Inc. or the Rust Foundation. HP, myHP and Spectre are trademarks of their owners.
 
+## Compatibility check
+
+The first time you open HorsePower, it checks that this PC has every feature below: HP thermal profiles, battery details and health, the two BIOS switches, Windows power mode and plans, speakers, microphone, DTS presets, noise reduction, Speaker Swap, screen brightness, HDR and touchpad edge swipes. The check only reads; it changes no settings, so it cannot prove that every change will work.
+
+- If everything passes, HorsePower opens and does not check again.
+- If anything fails, you see a warning with each feature that failed and its error, and cannot go further. The check runs again the next time you open it.
+
+Until the check has passed, the background process ends at once: no tray icon and no automatic profiles. Many HP laptops lack at least one of these features, and will be stopped here. The check needs the lid open and the built-in speakers and microphone enabled. External monitors and HP's own apps are optional and not checked. The result is kept for your account under `HKLM\SOFTWARE\HorsePower\Options`, also after an uninstall. The command-line tool does not use this check.
+
+HorsePower needs Windows 11.
+
 ## What it does
 
 `horsepower.exe` is one window: a start page with the battery state and a tile for each of the nine pages below. A control is hidden when its value cannot be read on the PC.
@@ -63,7 +74,7 @@ Only an administrator can start HP's services, so on Manual an HP app that is op
 
 ## Build
 
-You need Windows and Rust with the MSVC toolchain. In an ordinary (not administrator) PowerShell, build and print the hash of the app:
+You need Windows 11 and Rust with the MSVC toolchain. In an ordinary (not administrator) PowerShell, build and print the hash of the app:
 
 ```powershell
 cargo build --release
@@ -90,7 +101,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Hash <hash>
 
 Do not compute the hash in the administrator window: that would only compare the file with itself. The script runs in Windows PowerShell, not PowerShell 7.
 
-The script copies the app to `C:\Program Files\HorsePower`, registers two scheduled tasks that run with highest privileges (`HorsePower` opens the window; `HorsePower Background` runs at your sign-in and is also started right away), and adds a Start menu shortcut that starts the first. The result, including any error, is printed to the console; no log file is written.
+The script copies the app to `C:\Program Files\HorsePower`, registers two scheduled tasks that run with highest privileges (`HorsePower` opens the window; `HorsePower Background` runs at your sign-in and is also started right away, but does nothing until the [compatibility check](#compatibility-check) has passed), and adds a Start menu shortcut that starts the first. The result, including any error, is printed to the console; no log file is written.
 
 Rebuilding does not update the installed copy; run the install again. That administrator step is the only prompt: there is deliberately no task that updates the app from the build folder.
 

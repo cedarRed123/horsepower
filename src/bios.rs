@@ -3,11 +3,14 @@
 
 use std::cell::RefCell;
 
-use windows::core::{w, Result, BSTR, GUID, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL};
+use windows::core::{s, w, Result, BSTR, GUID, HSTRING, PCSTR, PCWSTR};
+use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL, E_NOTIMPL};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoSetProxyBlanket, CLSCTX_INPROC_SERVER, EOAC_NONE,
     RPC_C_AUTHN_LEVEL_PKT_PRIVACY, RPC_C_IMP_LEVEL_IMPERSONATE,
+};
+use windows::Win32::System::LibraryLoader::{
+    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Variant::{
@@ -77,10 +80,19 @@ impl Battery {
     }
 }
 
-windows::core::link!("powrprof.dll" "system" fn PowerGetUserConfiguredACPowerMode(mode: *mut GUID) -> u32);
-windows::core::link!("powrprof.dll" "system" fn PowerGetUserConfiguredDCPowerMode(mode: *mut GUID) -> u32);
-windows::core::link!("powrprof.dll" "system" fn PowerSetUserConfiguredACPowerMode(mode: *const GUID) -> u32);
-windows::core::link!("powrprof.dll" "system" fn PowerSetUserConfiguredDCPowerMode(mode: *const GUID) -> u32);
+/// Calls one of the four power mode functions. Only Windows 11 has them, so they are
+/// looked up here: as normal imports they would keep the exe from starting before.
+fn power_mode_call(name: PCSTR, mode: &mut GUID) -> Result<()> {
+    type Call = unsafe extern "system" fn(*mut GUID) -> u32;
+    unsafe {
+        let library = LoadLibraryExW(w!("powrprof.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
+        let function = GetProcAddress(library, name)
+            .ok_or_else(|| windows::core::Error::new(E_NOTIMPL, "This needs Windows 11."))?;
+        // SAFETY: all four take a pointer to a GUID and return an error code.
+        let function = std::mem::transmute::<unsafe extern "system" fn() -> isize, Call>(function);
+        check(function(mode))
+    }
+}
 
 pub struct Bios {
     services: RefCell<IWbemServices>,
@@ -296,13 +308,12 @@ pub fn power_mode() -> Result<(bool, Overlay)> {
 
 pub fn power_mode_for(ac: bool) -> Result<Overlay> {
     let mut guid = GUID::zeroed();
-    check(unsafe {
-        if ac {
-            PowerGetUserConfiguredACPowerMode(&mut guid)
-        } else {
-            PowerGetUserConfiguredDCPowerMode(&mut guid)
-        }
-    })?;
+    let name = if ac {
+        s!("PowerGetUserConfiguredACPowerMode")
+    } else {
+        s!("PowerGetUserConfiguredDCPowerMode")
+    };
+    power_mode_call(name, &mut guid)?;
     let overlay = match guid.to_u128() {
         BEST_PERFORMANCE => Overlay::BestPerformance,
         BEST_EFFICIENCY => Overlay::BestEfficiency,
@@ -318,14 +329,12 @@ pub fn set_power_mode(overlay: Overlay) -> Result<()> {
 
 /// Windows keeps one power mode for plugged in and one for battery.
 pub fn set_power_mode_for(ac: bool, overlay: Overlay) -> Result<()> {
-    let guid = GUID::from_u128(overlay.guid());
-    check(unsafe {
-        if ac {
-            PowerSetUserConfiguredACPowerMode(&guid)
-        } else {
-            PowerSetUserConfiguredDCPowerMode(&guid)
-        }
-    })
+    let name = if ac {
+        s!("PowerSetUserConfiguredACPowerMode")
+    } else {
+        s!("PowerSetUserConfiguredDCPowerMode")
+    };
+    power_mode_call(name, &mut GUID::from_u128(overlay.guid()))
 }
 
 fn string(value: &VARIANT) -> Result<BSTR> {
