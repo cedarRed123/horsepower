@@ -17,6 +17,7 @@ pub const SURFACE: Color32 = Color32::from_rgb(0x21, 0x16, 0x14);
 pub const RAISED: Color32 = Color32::from_rgb(0x3b, 0x23, 0x1d);
 pub const SAND: Color32 = Color32::from_rgb(0xff, 0xee, 0xda);
 pub const MUTED: Color32 = Color32::from_rgb(0xd7, 0xb6, 0xa1);
+pub const BADGE: Color32 = Color32::from_rgb(0xd9, 0x1e, 0x2b);
 /// The track of a switch that is off, and outlines.
 const TRACK: Color32 = Color32::from_rgb(0x78, 0x5c, 0x50);
 
@@ -169,15 +170,16 @@ pub fn restore_default(ui: &mut egui::Ui) -> bool {
         .inner
 }
 
-pub fn pill(text: &str) -> egui::Button<'_> {
-    egui::Button::new(text)
+pub fn pill<'a>(text: impl Into<egui::WidgetText>) -> egui::Button<'a> {
+    egui::Button::new(text.into())
         .corner_radius(16.0)
         .min_size(egui::vec2(0.0, 32.0))
         .stroke(Stroke::new(1.0, MUTED))
 }
 
-/// A tile of the start page. `true` if it was clicked.
-pub fn tile(ui: &mut egui::Ui, title: &str, status: &str, icon: &str) -> bool {
+/// A tile of the start page, with a notification badge if there is news. `true` if it
+/// was clicked.
+pub fn tile(ui: &mut egui::Ui, title: &str, status: &str, icon: &str, badge: bool) -> bool {
     let size = egui::vec2(ui.available_width(), 72.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), title));
@@ -193,6 +195,18 @@ pub fn tile(ui: &mut egui::Ui, title: &str, status: &str, icon: &str) -> bool {
     text(left, height, egui::Align2::LEFT_CENTER, title, 18.0, SAND);
     text(left, 50.0, egui::Align2::LEFT_CENTER, status, 13.0, MUTED);
     text(right, 36.0, egui::Align2::RIGHT_CENTER, icon, 26.0, ACCENT);
+    if badge {
+        let centre = egui::pos2(right, rect.top() + 22.0);
+        painter.circle_filled(centre, 9.0, BADGE);
+        let font = FontId::proportional(12.0);
+        painter.text(
+            centre,
+            egui::Align2::CENTER_CENTER,
+            "1",
+            font,
+            Color32::WHITE,
+        );
+    }
     response.clicked()
 }
 

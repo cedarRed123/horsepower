@@ -34,7 +34,7 @@ HorsePower needs Windows 11.
 | Device | Model, product and serial number, BIOS version, system board, processor, Windows, memory, graphics and audio devices, and HP BIOS enumerated settings, read locally |
 | Support | Diagnostics (HP audio check and operating system check, Windows memory test, HP performance tune-up, which deletes temporary files, HP Support Assistant, the Store page of HP Presence Video, HP's hardware diagnostics page), HP warranty and support pages, and privacy links. Web pages, Windows settings and Store apps open through Explorer, so they do not inherit administrator rights. HP's two test programs and the Windows memory test need those rights and are started directly. The tune-up also asks for them, but is opened through Explorer so that Windows prompts you first |
 | HP software | Stops the HP apps and services that HorsePower replaces or does not need, and shows the memory they use. See [HP software](#hp-software) |
-| Settings | Start with Windows, start minimized, close to tray, minimize to tray |
+| Settings | Start with Windows, start minimized, close to tray, minimize to tray, and [updates](#updates) of HorsePower itself |
 
 The window also shows battery level and power source, and re-reads the settings every few seconds. The two BIOS switches are slow to read, so those are only read when it starts, when one is changed here and when a profile applies. The sound preset and equalizer are also read only then, or when the output changes, so a change made to them in myHP meanwhile does not show until then. Opening HorsePower again brings the open window to the front.
 
@@ -108,13 +108,21 @@ Rebuilding does not update the installed copy; run the install again. That admin
 
 Once installed, open HorsePower from its Start menu entry and nothing in normal use asks for administrator, except the HP performance tune-up on the Support tab. A taskbar pin made from the running window starts the same task, so it does not ask either. Starting `horsepower.exe` itself does.
 
+### Updates
+
+When the window opens, HorsePower asks GitHub whether there is a newer release. If there is, the start page shows an "Update available" button and a badge on Settings. "Update now" there downloads it, replaces the installed exe and restarts HorsePower. Nothing is installed without that click, and "Check for updates" turns the question off. GitHub sees your IP address and the name "HorsePower", as with any visit; nothing else is sent.
+
+The download comes from this repository's releases over HTTPS, must be a newer version and must have the SHA-256 that GitHub lists for it. That protects against a damaged or swapped file, not against someone who can publish releases in this repository: as with a manual download, you trust that account. The exe is not signed.
+
+Only the copy in Program Files replaces itself; if you run HorsePower without installing it, the button opens the download page. An update does not run `install.ps1`, so a change to the scheduled tasks or shortcut needs a new install; the release notes will say so. Versions before 0.1.2 cannot update themselves.
+
 ### Security trade-off
 
 Administrator is needed once to install. After that the app opens **with administrator rights and without a UAC prompt**, any program running as you can start the tasks, and an administrator HorsePower process runs whenever you are signed in. You give up that prompt for convenience. If you do not want this, skip the install and run `horsepower.exe` directly, which asks for administrator each time.
 
 What limits the risk:
 
-- The installed exe is under Program Files. The only arguments the app acts on are `--background` and `--tray`, which both show just the tray icon, and it has no networking code. DLLs load only from System32 and the app's own folder.
+- The installed exe is under Program Files. The only arguments the app acts on are `--background` and `--tray`, which both show just the tray icon, and only the window uses the network, for [updates](#updates). DLLs load only from System32 and the app's own folder.
 - Saved profiles, options and what the HP software page changed are under `HKLM\SOFTWARE\HorsePower`, in keys for your account that ordinary programs cannot write, so they cannot create or edit a profile for the app to apply. They can still cause a saved battery, plugged-in or app profile to apply, for example by running a program with the bound exe name. Each line is still validated and unknown ones are dropped. Other accounts on the PC can read the profiles.
 - The tray icon accepts only two messages from ordinary programs: a click, and the news that the taskbar restarted. A program could use the first to open the window or its menu, as it can by starting the task.
 - The HP software page ends programs only by the folder HP installed them in under Program Files, or by the process Windows reports for a service, not by name.

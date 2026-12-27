@@ -27,6 +27,8 @@ const CLASS: PCWSTR = w!("HorsePowerTray");
 const CLICKED: u32 = WM_APP + 1;
 /// The number winresource gives the icon in this exe.
 const RESOURCE: usize = 1;
+/// From the window of this exe, after an update. Ordinary programs cannot send it.
+const REPLACED: u32 = WM_APP + 2;
 const RETRY: usize = 1;
 const OPEN: usize = 1;
 const EXIT: usize = 2;
@@ -121,6 +123,11 @@ unsafe extern "system" fn handle(
         },
         WM_TIMER => add(window),
         WM_CLOSE => exit(window),
+        // Unlike `exit`, leaves the window alone, which waits for this.
+        REPLACED => unsafe {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &data(window));
+            let _ = DestroyWindow(window);
+        },
         WM_DESTROY => unsafe { PostQuitMessage(0) },
         _ if message == TASKBAR.load(Ordering::Relaxed) && message != 0 => add(window),
         _ => return unsafe { DefWindowProcW(window, message, first, second) },
@@ -173,10 +180,24 @@ pub fn run() -> Result<()> {
 
 /// Ends the background process of this same exe, if there is one.
 pub fn close() {
+    send(WM_CLOSE);
+}
+
+/// The same after an update, from the window. Waits for it, as it may have to put
+/// settings back.
+pub fn replace() {
+    send(REPLACED);
+    let start = Instant::now();
+    while instance::exists(instance::BACKGROUND) && start.elapsed() < Duration::from_secs(15) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn send(message: u32) {
     unsafe {
         if let Ok(window) = FindWindowW(CLASS, None) {
             if foreground::same_program(window) {
-                let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(Some(window), message, WPARAM(0), LPARAM(0));
             }
         }
     }

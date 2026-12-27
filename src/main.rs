@@ -34,6 +34,9 @@ mod store;
 #[allow(dead_code)] // for the HP software
 mod tasks;
 #[cfg(all(test, windows))]
+#[allow(dead_code)] // only its tests run here
+mod update;
+#[cfg(all(test, windows))]
 #[allow(dead_code)] // for the HP software
 mod widgets;
 

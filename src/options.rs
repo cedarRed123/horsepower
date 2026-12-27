@@ -15,12 +15,15 @@ pub struct Options {
     pub minimise_to_tray: bool,
     /// At sign-in, no window.
     pub start_minimised: bool,
+    /// Asks GitHub for a newer version when the window opens.
+    pub check_for_updates: bool,
 }
 
 const DEFAULT: Options = Options {
     close_to_tray: true,
     minimise_to_tray: false,
     start_minimised: true,
+    check_for_updates: true,
 };
 
 fn key() -> Result<Key> {
@@ -37,6 +40,7 @@ pub fn read() -> Options {
         close_to_tray: flag("CloseToTray", DEFAULT.close_to_tray),
         minimise_to_tray: flag("MinimiseToTray", DEFAULT.minimise_to_tray),
         start_minimised: flag("StartMinimised", DEFAULT.start_minimised),
+        check_for_updates: flag("CheckForUpdates", DEFAULT.check_for_updates),
     }
 }
 
@@ -44,7 +48,8 @@ pub fn write(options: Options) -> Result<()> {
     let key = key()?;
     key.set_number("CloseToTray", options.close_to_tray.into())?;
     key.set_number("MinimiseToTray", options.minimise_to_tray.into())?;
-    key.set_number("StartMinimised", options.start_minimised.into())
+    key.set_number("StartMinimised", options.start_minimised.into())?;
+    key.set_number("CheckForUpdates", options.check_for_updates.into())
 }
 
 /// Whether this PC has passed the compatibility check.

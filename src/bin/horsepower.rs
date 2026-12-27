@@ -54,6 +54,8 @@ mod tasks;
 mod touchpad;
 #[path = "../tray.rs"]
 mod tray;
+#[path = "../update.rs"]
+mod update;
 #[path = "../widgets.rs"]
 mod widgets;
 #[path = "../winpower.rs"]
@@ -73,7 +75,7 @@ use links::Target;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use settings::{Change, Profile, When};
 use widgets::{card, icon, panel, pill, restore_default, settled, tile, Rows};
-use widgets::{ACCENT, BACKGROUND, MUTED, SAND};
+use widgets::{ACCENT, BACKGROUND, BADGE, MUTED, SAND};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::{
@@ -83,6 +85,7 @@ use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use wmi::{BiosSwitch, BiosSwitches};
 
 const LOGO: &[u8] = include_bytes!("../../assets/horsepower.png");
+const RELEASES: Target = Target::Page("https://github.com/cedarRed123/horsepower/releases/latest");
 const MYHP: &str = "AD2F1837.myHP_v10z8vjag6ke6";
 const SUPPORT: &[(&str, Target)] = &[
     (
@@ -903,6 +906,9 @@ struct App {
     starts_with_windows: Option<bool>,
     /// Closing now leaves HorsePower in the tray.
     to_tray: bool,
+    updates: update::Updates,
+    /// An update is in place; closing now starts it.
+    restart: bool,
 }
 
 /// A row that opens a page or tool; hidden when this PC does not have it.
@@ -1029,6 +1035,7 @@ impl App {
         let (state_sender, states) = channel();
         let window = context.clone();
         let worker = std::thread::spawn(move || worker(command_queue, state_sender, window));
+        let options = options::read();
         let (device_sender, device_reader) = channel();
         let window = context.clone();
         std::thread::spawn(move || {
@@ -1064,15 +1071,17 @@ impl App {
             mic_mode: noise::MODES[0].0,
             device_reader,
             device: Vec::new(),
-            options: options::read(),
+            options,
             starts_with_windows,
             to_tray: false,
+            updates: update::Updates::new(context.clone(), options.check_for_updates),
+            restart: false,
         }
     }
 
-    /// Whether Back was clicked.
-    fn navigation(&self, ui: &mut egui::Ui) -> bool {
-        let mut back = false;
+    /// The page to go to, if a button there was clicked.
+    fn navigation(&self, ui: &mut egui::Ui) -> Option<Option<Tab>> {
+        let mut go = None;
         egui::Panel::top("horsepower_navigation")
             .resizable(false)
             .show_separator_line(false)
@@ -1081,20 +1090,31 @@ impl App {
                 ui.horizontal(|ui| {
                     if self.tab.is_some() {
                         let button = pill(icon::BACK).min_size(egui::vec2(34.0, 34.0));
-                        back = ui.add(button).on_hover_text("Back").clicked();
+                        if ui.add(button).on_hover_text("Back").clicked() {
+                            go = Some(None);
+                        }
                     }
                     if let Some(logo) = &self.logo {
                         ui.add(egui::Image::new((logo.id(), egui::vec2(28.0, 28.0))));
                     }
                     let name = egui::RichText::new("HorsePower").size(17.0).strong();
                     ui.label(name);
-                    if self.tab.is_some() {
-                        let right = egui::Layout::right_to_left(egui::Align::Center);
-                        ui.with_layout(right, |ui| self.power_status(ui));
-                    }
+                    let right = egui::Layout::right_to_left(egui::Align::Center);
+                    ui.with_layout(right, |ui| {
+                        if self.tab.is_some() {
+                            self.power_status(ui);
+                        } else if self.updates.available() {
+                            // The tile with the badge can be below the edge of the window.
+                            let text = egui::RichText::new("Update available");
+                            let button = pill(text.color(egui::Color32::WHITE)).fill(BADGE);
+                            if ui.add(button).clicked() {
+                                go = Some(Some(Tab::Settings));
+                            }
+                        }
+                    });
                 });
             });
-        back
+        go
     }
 
     fn power_status(&self, ui: &mut egui::Ui) {
@@ -1144,7 +1164,8 @@ impl App {
             Tab::Device => "About this PC".to_owned(),
             Tab::Support => "Diagnostics and help".to_owned(),
             Tab::HpSoftware => "Stop it and free memory".to_owned(),
-            Tab::Settings => "Startup and tray".to_owned(),
+            Tab::Settings if self.updates.available() => "Update available".to_owned(),
+            Tab::Settings => "Startup, tray and updates".to_owned(),
         }
     }
 
@@ -1176,7 +1197,8 @@ impl App {
         for row in Tab::ALL.chunks(2) {
             ui.columns_const(|cells: &mut [egui::Ui; 2]| {
                 for (cell, &tab) in cells.iter_mut().zip(row) {
-                    if tile(cell, tab.label(), &self.summary(tab), tab.icon()) {
+                    let badge = tab == Tab::Settings && self.updates.available();
+                    if tile(cell, tab.label(), &self.summary(tab), tab.icon(), badge) {
                         self.tab = Some(tab);
                         cell.ctx().request_repaint();
                     }
@@ -1450,11 +1472,59 @@ impl App {
             let hint = "Minimizing this window closes it to the tray.";
             option("Minimize to tray", hint, &mut options.minimise_to_tray);
         });
+        panel(ui, "Updates", |rows| {
+            rows.fact("This version", update::VERSION);
+            let hint = "Asks GitHub for a newer HorsePower each time this window opens. It is \
+                        never installed without a click.";
+            let on = rows.switch("Check for updates", hint, Some(options.check_for_updates));
+            options.check_for_updates = on.unwrap_or(options.check_for_updates);
+            self.update_row(rows);
+        });
         if options != self.options {
             match options::write(options) {
                 Ok(()) => self.options = options,
                 Err(err) => self.error = Some(format!("Could not save that: {err}")),
             }
+        }
+    }
+
+    fn update_row(&mut self, rows: &mut Rows) {
+        use update::State;
+        let (text, button) = match &self.updates.state {
+            State::Unknown => ("Not checked yet".to_owned(), Some("Check now")),
+            State::Checking => ("Checking...".to_owned(), None),
+            State::Latest => ("This is the latest version".to_owned(), Some("Check now")),
+            State::Available(release) => (
+                format!("Version {} is available", release.name()),
+                Some(if self.updates.can_install {
+                    "Update now"
+                } else {
+                    "Open download page"
+                }),
+            ),
+            State::Installing => ("Updating. HorsePower restarts by itself.".to_owned(), None),
+            State::Installed => ("Restarting...".to_owned(), None),
+            State::Failed(error) => (error.clone(), Some("Try again")),
+        };
+        let clicked = rows.full(|ui| {
+            ui.add(egui::Label::new(text).wrap());
+            match button {
+                Some(button) => ui.add(pill(button)).clicked(),
+                None => {
+                    ui.spinner();
+                    false
+                }
+            }
+        });
+        if !clicked {
+            return;
+        }
+        if !self.updates.available() {
+            self.updates.check();
+        } else if self.updates.can_install {
+            self.updates.install();
+        } else {
+            self.error = links::open(RELEASES).err();
         }
     }
 
@@ -1563,7 +1633,12 @@ impl eframe::App for App {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
-        if !self.to_tray {
+        if self.restart {
+            tray::replace();
+            if start(None).is_none() {
+                update::undo();
+            }
+        } else if !self.to_tray {
             tray::close();
         } else if !instance::exists(instance::BACKGROUND) {
             let _ = start(Some("--tray"));
@@ -1600,7 +1675,11 @@ impl eframe::App for App {
             self.device = device;
         }
         let mut changes = Vec::new();
-        let back = self.navigation(ui);
+        if self.updates.receive() {
+            self.restart = true;
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        let go = self.navigation(ui);
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -1623,8 +1702,8 @@ impl eframe::App for App {
                     });
             });
         // Only now, so that a number typed just before the click still counts.
-        if back {
-            self.tab = None;
+        if let Some(tab) = go {
+            self.tab = tab;
             ui.ctx().request_repaint();
         }
         if !changes.is_empty() {
