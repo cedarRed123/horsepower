@@ -11,6 +11,27 @@ pub struct Problem {
     pub error: String,
 }
 
+/// HorsePower is not opened without these. The others are only warned about.
+const ESSENTIAL: [&str; 4] = [COM, THERMAL, POWER_MODE, UNFINISHED];
+const COM: &str = "Windows COM";
+const THERMAL: &str = "HP thermal profiles";
+/// Set along with each thermal profile.
+const POWER_MODE: &str = "Windows power mode";
+const UNFINISHED: &str = "Compatibility check";
+
+impl Problem {
+    pub fn unfinished() -> Self {
+        Self {
+            feature: UNFINISHED,
+            error: "It stopped before it was done.".to_owned(),
+        }
+    }
+
+    pub fn essential(&self) -> bool {
+        ESSENTIAL.contains(&self.feature)
+    }
+}
+
 const ABSENT: &str = "This PC does not offer it.";
 
 /// Slow, so call it off the window's thread. Empty if everything works.
@@ -22,7 +43,7 @@ pub fn check() -> Vec<Problem> {
         }
     };
     if let Err(err) = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok() {
-        note("Windows COM", Err(err.to_string()));
+        note(COM, Err(err.to_string()));
         return problems;
     }
 
@@ -30,7 +51,7 @@ pub fn check() -> Vec<Problem> {
     let with_bios = |read: &dyn Fn(&bios::Bios) -> Result<(), String>| {
         bios.as_ref().map_err(Clone::clone).and_then(read)
     };
-    note("HP thermal profiles", with_bios(&thermal_profiles));
+    note(THERMAL, with_bios(&thermal_profiles));
     note(
         "HP battery details",
         with_bios(&|bios| present(bios.battery())),
@@ -40,7 +61,7 @@ pub fn check() -> Vec<Problem> {
     note("Adaptive Battery Extender", present(switches.extender));
     note("Battery health", present(crate::battery_health()));
 
-    note("Windows power mode", works(bios::power_mode()));
+    note(POWER_MODE, works(bios::power_mode()));
     note(
         "Windows power plans",
         works(winpower::active().and_then(|_| winpower::plans())),

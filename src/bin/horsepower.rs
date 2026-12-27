@@ -1637,10 +1637,10 @@ impl eframe::App for App {
 }
 
 /// What the window shows. HorsePower itself does not run, and changes nothing, until
-/// this PC has passed the compatibility check once.
+/// this PC has passed the compatibility check once, or its warnings were accepted.
 enum Stage {
     Checking(Receiver<Vec<Problem>>),
-    Blocked(Vec<Problem>),
+    Failed(Vec<Problem>),
     Open(Box<App>),
 }
 
@@ -1686,44 +1686,72 @@ impl Gate {
                 context.request_repaint_after(Duration::from_secs(1));
                 return;
             }
-            Err(TryRecvError::Disconnected) => vec![Problem {
-                feature: "Compatibility check",
-                error: "It stopped before it was done.".to_owned(),
-            }],
+            Err(TryRecvError::Disconnected) => vec![Problem::unfinished()],
         };
-        self.stage = if problems.is_empty() {
-            // If this cannot be saved, the check runs again next time.
-            let _ = options::set_compatible();
-            let app = App::new(context, self.logo.clone(), self.starts_with_windows);
-            Stage::Open(Box::new(app))
+        if problems.is_empty() {
+            self.open(context);
         } else {
-            Stage::Blocked(problems)
-        };
+            self.stage = Stage::Failed(problems);
+        }
+    }
+
+    fn open(&mut self, context: &egui::Context) {
+        // If this cannot be saved, the check runs again next time.
+        let _ = options::set_compatible();
+        let app = App::new(context, self.logo.clone(), self.starts_with_windows);
+        self.stage = Stage::Open(Box::new(app));
     }
 }
 
-/// Instead of the app. The only way on is to close the window.
-fn blocked(ui: &mut egui::Ui, problems: &[Problem]) {
-    panel(ui, "This PC is not fully compatible", |rows| {
+/// Instead of the app. `true` if Continue was clicked, which is only offered while
+/// nothing essential failed.
+fn failed(ui: &mut egui::Ui, problems: &[Problem]) -> bool {
+    let blocked = problems.iter().any(Problem::essential);
+    let (title, text) = if blocked {
+        (
+            "This PC is not compatible",
+            "HorsePower cannot be used here, because something it needs failed the check. No \
+             settings were changed. The check runs again the next time you open HorsePower.",
+        )
+    } else {
+        (
+            "Some features do not work on this PC",
+            "You can use HorsePower without the features below. If you continue, this is not \
+             checked again.",
+        )
+    };
+    let mut go_on = false;
+    panel(ui, title, |rows| {
         rows.full(|ui| {
             ui.horizontal(|ui| {
                 let colour = ui.visuals().error_fg_color;
                 ui.label(egui::RichText::new(icon::WARNING).size(32.0).color(colour));
-                let text = "HorsePower cannot be used here, because these features failed the \
-                            check. No settings were changed. The check runs again the next time \
-                            you open HorsePower.";
                 ui.add(egui::Label::new(text).wrap());
             });
         });
-        for problem in problems {
-            rows.fact(problem.feature, &problem.error);
-        }
-        rows.full(|ui| {
-            if ui.add(pill("Close HorsePower")).clicked() {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        for (heading, essential) in [("Needed", true), ("Not available", false)] {
+            let mut listed = problems
+                .iter()
+                .filter(|problem| problem.essential() == essential)
+                .peekable();
+            if listed.peek().is_some() {
+                rows.section(heading);
+                for problem in listed {
+                    rows.fact(problem.feature, &problem.error);
+                }
             }
+        }
+        rows.end_section();
+        rows.full(|ui| {
+            ui.horizontal(|ui| {
+                go_on = !blocked && ui.add(pill("Continue")).clicked();
+                if ui.add(pill("Close HorsePower")).clicked() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
         });
     });
+    go_on
 }
 
 impl eframe::App for Gate {
@@ -1748,15 +1776,16 @@ impl eframe::App for Gate {
         let problems = match &mut self.stage {
             Stage::Open(app) => return app.ui(ui, frame),
             Stage::Checking(_) => None,
-            Stage::Blocked(problems) => Some(problems),
+            Stage::Failed(problems) => Some(problems),
         };
+        let mut go_on = false;
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BACKGROUND).inner_margin(24.0))
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| match problems {
-                        Some(problems) => blocked(ui, problems),
+                        Some(problems) => go_on = failed(ui, problems),
                         None => panel(ui, "Checking this PC", |rows| {
                             rows.full(|ui| {
                                 ui.horizontal(|ui| {
@@ -1767,6 +1796,9 @@ impl eframe::App for Gate {
                         }),
                     });
             });
+        if go_on {
+            self.open(ui.ctx());
+        }
     }
 }
 
