@@ -1,5 +1,6 @@
 # Installs HorsePower so it opens with admin rights and no prompt. Run elevated:
-#   powershell -NoProfile -File .\install.ps1 -Hash <SHA-256 printed after the build>
+#   powershell -NoProfile -File .\install.ps1 -Hash <SHA-256 of horsepower.exe>
+# It takes the horsepower.exe next to this script, or else the one just built.
 # The exe goes under Program Files: a task that runs elevated must not point at a
 # file that ordinary programs can overwrite. This folder is writable by ordinary
 # programs, so nothing is logged into it: results go to the console.
@@ -39,16 +40,23 @@ if ($Uninstall) {
     'Uninstalled.'
     return
 }
-if (-not $Hash) { throw 'Pass -Hash with the SHA-256 printed after the build.' }
+if (-not $Hash) { throw 'Pass -Hash with the SHA-256 of horsepower.exe.' }
+$source = "$PSScriptRoot\horsepower.exe", "$PSScriptRoot\target\release\horsepower.exe" |
+    Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $source) { throw 'There is no horsepower.exe next to this script or in target\release.' }
 New-Item -ItemType Directory -Force $dir | Out-Null
-Copy-Item "$PSScriptRoot\target\release\horsepower.exe" $new -Force
+Copy-Item -LiteralPath $source $new -Force
 # Check the protected copy, not the source, against the hash the caller passed.
 if ((Get-FileHash $new -Algorithm SHA256).Hash -ne $Hash) {
     Remove-Item $new
-    throw 'The build does not match the hash. Nothing was installed.'
+    throw 'horsepower.exe does not match the hash. Nothing was installed.'
 }
 Stop-HorsePower
 Move-Item $new $exe -Force
+
+# "Start with Windows" in the app turns the background task off; an update leaves it off.
+$background = Get-ScheduledTask -TaskName 'HorsePower Background' -ErrorAction SilentlyContinue
+$off = [bool]$background -and -not $background.Settings.Enabled
 
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $settings = @{
@@ -64,13 +72,13 @@ $task = @{
     Settings  = New-ScheduledTaskSettingsSet @settings -MultipleInstances Parallel
 }
 Register-ScheduledTask @task -Force | Out-Null
-# The same exe without a window, so profiles switch while the app is closed.
+# The same exe without a window: the tray icon and automatic profiles.
 $task.TaskName = 'HorsePower Background'
 $task.Action = New-ScheduledTaskAction -Execute $exe -Argument '--background' -WorkingDirectory $dir
 $task.Trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
-$task.Settings = New-ScheduledTaskSettingsSet @settings -MultipleInstances IgnoreNew
+$task.Settings = New-ScheduledTaskSettingsSet @settings -MultipleInstances IgnoreNew -Disable:$off
 Register-ScheduledTask @task -Force | Out-Null
-Start-ScheduledTask -TaskName $task.TaskName
+if (-not $off) { Start-ScheduledTask -TaskName $task.TaskName }
 
 $s = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
 $s.TargetPath = "$system\conhost.exe"

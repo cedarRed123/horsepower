@@ -10,7 +10,7 @@ This is an unofficial personal project. It is not affiliated with, or endorsed b
 
 ## What it does
 
-`horsepower.exe` is one window: a start page with the battery state and a tile for each of the seven pages below. A control is hidden when its value cannot be read on the PC.
+`horsepower.exe` is one window: a start page with the battery state and a tile for each of the nine pages below. A control is hidden when its value cannot be read on the PC.
 
 | Page | Controls |
 |---|---|
@@ -21,19 +21,33 @@ This is an unofficial personal project. It is not affiliated with, or endorsed b
 | Profiles | Save the current settings under a name, apply or delete them, optionally set one to apply on battery and one when plugged in, and bind any of them to an app (one per exe) so it applies while that app has the focus. The sound preset and noise reduction are included. The battery extender and Speaker Swap are not, and neither is the equalizer, because DTS keeps one with each sound preset |
 | Device | Model, product and serial number, BIOS version, system board, processor, Windows, memory, graphics and audio devices, and HP BIOS enumerated settings, read locally |
 | Support | Diagnostics (HP audio check and operating system check, Windows memory test, HP performance tune-up, which deletes temporary files, HP Support Assistant, the Store page of HP Presence Video, HP's hardware diagnostics page), HP warranty and support pages, and privacy links. Web pages, Windows settings and Store apps open through Explorer, so they do not inherit administrator rights. HP's two test programs and the Windows memory test need those rights and are started directly. The tune-up also asks for them, but is opened through Explorer so that Windows prompts you first |
+| HP software | Stops the HP apps and services that HorsePower replaces or does not need, and shows the memory they use. See [HP software](#hp-software) |
+| Settings | Start with Windows, start minimized, close to tray, minimize to tray |
 
 The window also shows battery level and power source, and re-reads the settings every few seconds. The two BIOS switches are slow to read, so those are only read when it starts, when one is changed here and when a profile applies. The sound preset and equalizer are also read only then, or when the output changes, so a change made to them in myHP meanwhile does not show until then. Opening HorsePower again brings the open window to the front.
 
 Battery, plugged-in and app profiles switch by themselves. Those switches can write BIOS settings without a click. Leaving an app, or closing HorsePower, puts back the settings its profile overwrote, except ones you changed in HorsePower meanwhile. Windows keeps a separate power mode for battery and for plugged in, and each audio device keeps its own volume; those are put back where they came from. If a profile's speaker or microphone is not connected, its volume and mute are skipped.
 
-With the installed app this also works while the window is closed: the same exe, run as `horsepower.exe --background`, starts when you sign in and has no window. While no saved profile is automatic it only re-reads the profile list every few seconds; otherwise it checks the focused app and power source every second. It switches only while no HorsePower window is open. Opening the window hands over to it: an app profile is put back, and applies again when you return to the app. Closing the window hands back. Without the install, switching needs HorsePower open or minimised.
+With the installed app this also works while the window is closed: the same exe, run as `horsepower.exe --background`, starts when you sign in and shows only a tray icon. Click the icon to open the window; right-click it for Exit, which ends HorsePower until you open it or sign in again. The window is a separate process, so closing it to the tray frees its memory. While no saved profile is automatic it only re-reads the profile list every few seconds; otherwise it checks the focused app and power source every second. It switches only while no HorsePower window is open. Opening the window hands over to it: an app profile is put back, and applies again when you return to the app. Closing the window hands back. Without the install, close to tray starts the same tray icon, but nothing starts at sign-in.
 
 - Like the window, it reacts to changes of power source: signing in does not by itself apply the battery or plugged-in profile.
 - It shows no errors. A change that fails is not retried until the next switch.
 - Another program that also changes the power plan when the charger is connected or removed can override the profile. Each plan keeps its own screen brightness, so the brightness changes with it.
 - If it is ended while an app profile is applied (sign-out, shutdown, reinstall or uninstall), that profile's settings stay.
 
-The Display tab can also dim background windows while HorsePower is running. Restore default sets, on Audio: speakers and microphone unmuted, speaker volume 50%, microphone volume 100%, noise reduction on in Conference mode, every equalizer flat and off, and the Music preset. On Display: brightness 70%, HDR off, touchpad edge swipes on, dimming off.
+The Display tab can also dim background windows while HorsePower's window is open. Restore default sets, on Audio: speakers and microphone unmuted, speaker volume 50%, microphone volume 100%, noise reduction on in Conference mode, every equalizer flat and off, and the Music preset. On Display: brightness 70%, HDR off, touchpad edge swipes on, dimming off.
+
+## HP software
+
+This page lists myHP, HP Command Center, OMEN Gaming Hub, HP Support Assistant and the services HP App Helper, HP Diagnostics, HP Network, HP System Info and HP Insights Analytics, as far as the PC has them. Nothing is uninstalled. For each one:
+
+- **Automatic**: starts by itself, as HP set it up.
+- **Manual**: no longer starts by itself. For a service that is its start type. For an app, HorsePower turns off its background permission, its entry in Windows' startup apps and its scheduled tasks.
+- **Off**: does not run at all. The service is disabled, or Windows marks the app as disabled, and it does not open until you change this back.
+
+"Set all to manual" is the recommended choice. It leaves alone what was already off. "Close all now" only ends what is running. "Put back" restores what each item was before you changed it here; HorsePower remembers that under `HKLM\SOFTWARE\HorsePower\HpSoftware`. Use it before you uninstall HorsePower.
+
+Only an administrator can start HP's services, so on Manual an HP app that is opened from the Start menu runs without them. "Open" on this page starts the services first. HorsePower finds no driver or BIOS updates; open HP Support Assistant now and then for those. The audio services of DTS and Realtek, the touchpad service and the drivers behind the HP BIOS interface are not in the list, because the PC and HorsePower use them. Reading the BIOS settings and changing the performance profile were tested with the four HP services stopped.
 
 ## Limits
 
@@ -58,21 +72,29 @@ cargo build --release
 
 This builds `horsepower.exe` (the app) and `hp-control.exe` (the command-line tool) in `target\release`.
 
-## Install
-
-In an **administrator** PowerShell, signed in as the account that will use the app, from the project folder, pass in the hash printed after the build:
+Rust puts the paths of the source files, and with them your user name, into the exe. The published exe is built without them:
 
 ```powershell
-powershell -NoProfile -File .\install.ps1 -Hash <hash from the build step>
+cargo build --release --config "target.x86_64-pc-windows-msvc.rustflags=['--remap-path-prefix=$HOME=~']"
+```
+
+## Install
+
+Build the app, or download `horsepower.exe` and `install.ps1` from the [latest release](https://github.com/cedarRed123/horsepower/releases/latest) into the same folder. The exe is not signed, so Windows can warn about it.
+
+In an **administrator** PowerShell, signed in as the account that will use the app, from that folder, pass in the hash printed after the build or shown in the release:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Hash <hash>
 ```
 
 Do not compute the hash in the administrator window: that would only compare the file with itself. The script runs in Windows PowerShell, not PowerShell 7.
 
-The script copies the app to `C:\Program Files\HorsePower`, registers two scheduled tasks that run with highest privileges (`HorsePower` opens the window; `HorsePower Background` runs at your sign-in and is also started right away), and adds a Start menu shortcut that starts the first. The result, including any error, is printed to the console; no log file is written. If PowerShell blocks the script, your execution policy does not allow local scripts.
+The script copies the app to `C:\Program Files\HorsePower`, registers two scheduled tasks that run with highest privileges (`HorsePower` opens the window; `HorsePower Background` runs at your sign-in and is also started right away), and adds a Start menu shortcut that starts the first. The result, including any error, is printed to the console; no log file is written.
 
 Rebuilding does not update the installed copy; run the install again. That administrator step is the only prompt: there is deliberately no task that updates the app from the build folder.
 
-Once installed, open HorsePower from its Start menu entry and nothing in normal use asks for administrator, except the HP performance tune-up on the Support tab. Starting `horsepower.exe` itself does ask, and so does a taskbar pin made from the running window, because it points at the exe.
+Once installed, open HorsePower from its Start menu entry and nothing in normal use asks for administrator, except the HP performance tune-up on the Support tab. A taskbar pin made from the running window starts the same task, so it does not ask either. Starting `horsepower.exe` itself does.
 
 ### Security trade-off
 
@@ -80,8 +102,10 @@ Administrator is needed once to install. After that the app opens **with adminis
 
 What limits the risk:
 
-- The installed exe is under Program Files. The only argument the app acts on is `--background`, and it has no networking code. DLLs load only from System32 and the app's own folder.
-- Saved profiles are under `HKLM\SOFTWARE\HorsePower\Profiles\<your SID>`, which ordinary programs cannot write, so they cannot create or edit a profile for the app to apply. They can still cause a saved battery, plugged-in or app profile to apply, for example by running a program with the bound exe name. Each line is still validated and unknown ones are dropped. Other accounts on the PC can read the profiles.
+- The installed exe is under Program Files. The only arguments the app acts on are `--background` and `--tray`, which both show just the tray icon, and it has no networking code. DLLs load only from System32 and the app's own folder.
+- Saved profiles, options and what the HP software page changed are under `HKLM\SOFTWARE\HorsePower`, in keys for your account that ordinary programs cannot write, so they cannot create or edit a profile for the app to apply. They can still cause a saved battery, plugged-in or app profile to apply, for example by running a program with the bound exe name. Each line is still validated and unknown ones are dropped. Other accounts on the PC can read the profiles.
+- The tray icon accepts only two messages from ordinary programs: a click, and the news that the taskbar restarted. A program could use the first to open the window or its menu, as it can by starting the task.
+- The HP software page ends programs only by the folder HP installed them in under Program Files, or by the process Windows reports for a service, not by name.
 - Both programs first reset `SystemRoot`, `ProgramFiles` and the other Windows folder variables from what Windows reports, because your own environment settings could otherwise redirect where an elevated process loads COM components from.
 - HP's test programs and the memory test run with administrator rights when you click them, with no prompt. Each is started only if the file really is under Program Files (x86) or System32, with no arguments, in its own folder, and with an environment built from scratch, so your `PATH` entries and variables such as a .NET profiler do not reach it.
 
@@ -92,10 +116,10 @@ What limits the risk:
 In an administrator PowerShell:
 
 ```powershell
-powershell -NoProfile -File .\install.ps1 -Uninstall
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
 ```
 
-This stops the app and removes both tasks, the shortcut and the installed exe. Saved profiles stay in the registry under `HKLM\SOFTWARE\HorsePower`.
+This stops the app and removes both tasks, the shortcut and the installed exe. Saved profiles and options stay in the registry under `HKLM\SOFTWARE\HorsePower`.
 
 Earlier builds saved profiles under `HKCU\Software\HorsePower`, where any of your programs could write them. Those are ignored, not imported: save them again in the Profiles tab.
 

@@ -21,6 +21,8 @@ mod environment;
 mod external_display;
 #[path = "../foreground.rs"]
 mod foreground;
+#[path = "../hp_software.rs"]
+mod hp_software;
 #[path = "../instance.rs"]
 mod instance;
 #[path = "../links.rs"]
@@ -30,6 +32,8 @@ mod links;
 mod modes;
 #[path = "../noise.rs"]
 mod noise;
+#[path = "../options.rs"]
+mod options;
 #[path = "../profiles.rs"]
 mod profiles;
 #[path = "../rpc.rs"]
@@ -38,8 +42,16 @@ mod rpc;
 mod settings;
 #[path = "../speaker_swap.rs"]
 mod speaker_swap;
+#[path = "../store.rs"]
+mod store;
+#[path = "../taskbar.rs"]
+mod taskbar;
+#[path = "../tasks.rs"]
+mod tasks;
 #[path = "../touchpad.rs"]
 mod touchpad;
+#[path = "../tray.rs"]
+mod tray;
 #[path = "../widgets.rs"]
 mod widgets;
 #[path = "../winpower.rs"]
@@ -48,15 +60,18 @@ mod winpower;
 mod wmi;
 
 use std::ffi::OsString;
+use std::process::Command;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
 use links::Target;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use settings::{Change, Profile, When};
 use widgets::{card, icon, panel, pill, restore_default, settled, tile, Rows};
 use widgets::{ACCENT, BACKGROUND, MUTED, SAND};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::{
     SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
@@ -636,12 +651,46 @@ impl Switcher {
     }
 }
 
-/// No window: switches profiles while no HorsePower window is open. Without an
-/// automatic profile it only looks at the profile list now and then.
-fn background() {
+/// Starts this same exe with this process's rights and nothing of the user's
+/// environment.
+fn start(argument: Option<&str>) -> Option<()> {
+    let exe = std::env::current_exe().ok()?;
+    Command::new(&exe)
+        .args(argument)
+        .current_dir(exe.parent()?)
+        .env_clear()
+        .envs(environment::clean()?)
+        .spawn()
+        .ok()
+        .map(drop)
+}
+
+/// Opens the window, or brings it to the front. For the tray icon.
+fn open_window() {
+    if !foreground::show_other_instance() {
+        let _ = start(None);
+    }
+}
+
+/// No window but the tray icon. Ends when Exit is chosen there, or with a window
+/// that does not close to the tray.
+fn background(at_sign_in: bool) {
     let Some((_only, false)) = instance::Named::create(instance::BACKGROUND) else {
         return;
     };
+    if at_sign_in && !options::read().start_minimised {
+        open_window();
+    }
+    let (running, stopped) = channel::<()>();
+    let switcher = std::thread::spawn(move || switch_profiles(stopped));
+    let _ = tray::run();
+    drop(running);
+    let _ = switcher.join();
+}
+
+/// Switches profiles while no HorsePower window is open. Without an automatic
+/// profile it only looks at the profile list now and then.
+fn switch_profiles(stopped: Receiver<()>) {
     let Some(mut switching) = instance::Switching::new() else {
         return;
     };
@@ -680,7 +729,12 @@ fn background() {
                 pause = Duration::from_secs(5);
             }
         }
-        std::thread::sleep(pause);
+        if stopped.recv_timeout(pause) == Err(RecvTimeoutError::Disconnected) {
+            break;
+        }
+    }
+    if let Some(mut done) = switcher {
+        leave(bios.as_ref(), &mut done.active);
     }
 }
 
@@ -770,10 +824,12 @@ enum Tab {
     Profiles,
     Device,
     Support,
+    HpSoftware,
+    Settings,
 }
 
 impl Tab {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 9] = [
         Self::Performance,
         Self::Audio,
         Self::Display,
@@ -781,6 +837,8 @@ impl Tab {
         Self::Profiles,
         Self::Device,
         Self::Support,
+        Self::HpSoftware,
+        Self::Settings,
     ];
 
     fn label(self) -> &'static str {
@@ -792,6 +850,8 @@ impl Tab {
             Self::Profiles => "Profiles",
             Self::Device => "Device",
             Self::Support => "Support",
+            Self::HpSoftware => "HP software",
+            Self::Settings => "Settings",
         }
     }
 
@@ -804,6 +864,8 @@ impl Tab {
             Self::Profiles => icon::SLIDERS,
             Self::Device => icon::LAPTOP,
             Self::Support => icon::HELP,
+            Self::HpSoftware => icon::POWER,
+            Self::Settings => icon::GEAR,
         }
     }
 }
@@ -824,10 +886,16 @@ struct App {
     /// Present while background windows are dimmed.
     dimmer: Option<dim::Dim>,
     external_displays: external_display::Controls,
+    hp_software: hp_software::Controls,
     /// The microphone mode to go back to when noise reduction is turned on again.
     mic_mode: u8,
     device_reader: Receiver<Vec<device::Section>>,
     device: Vec<device::Section>,
+    options: options::Options,
+    /// `None` where HorsePower is not installed.
+    starts_with_windows: Option<bool>,
+    /// Closing now leaves HorsePower in the tray.
+    to_tray: bool,
 }
 
 /// A row that opens a page or tool; hidden when this PC does not have it.
@@ -1017,6 +1085,8 @@ impl App {
             },
             Tab::Device => "About this PC".to_owned(),
             Tab::Support => "Diagnostics and help".to_owned(),
+            Tab::HpSoftware => "Stop it and free memory".to_owned(),
+            Tab::Settings => "Startup and tray".to_owned(),
         }
     }
 
@@ -1169,7 +1239,7 @@ impl App {
                 out.extend(percent.map(Change::Brightness));
             }
             out.extend(rows.switch("HDR", "", state.hdr).map(Change::Hdr));
-            let hint = "While HorsePower is open.";
+            let hint = "While this window is open.";
             let dimmed = Some(self.dimmer.is_some());
             if let Some(dimmed) = rows.switch("Dim background windows", hint, dimmed) {
                 self.dimmer = None;
@@ -1281,6 +1351,8 @@ impl App {
                     });
                 }
             }
+            Tab::HpSoftware => self.hp_software.show(ui, &mut self.error),
+            Tab::Settings => self.options_tab(ui),
             Tab::Support => {
                 for (title, entries) in [
                     ("Diagnostics", DIAGNOSTICS),
@@ -1297,9 +1369,40 @@ impl App {
         }
     }
 
+    fn options_tab(&mut self, ui: &mut egui::Ui) {
+        let mut options = self.options;
+        panel(ui, "Settings", |rows| {
+            let hint = "Starts HorsePower when you sign in.";
+            if let Some(on) = rows.switch("Start with Windows", hint, self.starts_with_windows) {
+                match options::set_start_with_windows(on) {
+                    Ok(()) => self.starts_with_windows = Some(on),
+                    Err(err) => self.error = Some(format!("Could not change that: {err}")),
+                }
+            }
+            let mut option = |label, hint, on: &mut bool| {
+                *on = rows.switch(label, hint, Some(*on)).unwrap_or(*on);
+            };
+            if self.starts_with_windows == Some(true) {
+                let hint = "Only the tray icon at sign-in, without this window.";
+                option("Start minimized", hint, &mut options.start_minimised);
+            }
+            let hint = "Closing this window leaves HorsePower in the tray, where it takes little \
+                        memory and automatic profiles still work. Otherwise closing ends it.";
+            option("Close to tray", hint, &mut options.close_to_tray);
+            let hint = "Minimizing this window closes it to the tray.";
+            option("Minimize to tray", hint, &mut options.minimise_to_tray);
+        });
+        if options != self.options {
+            match options::write(options) {
+                Ok(()) => self.options = options,
+                Err(err) => self.error = Some(format!("Could not save that: {err}")),
+            }
+        }
+    }
+
     fn profiles_tab(&mut self, ui: &mut egui::Ui, out: &mut Vec<Change>) {
         const APP: &str = "Applies while that app has the focus, then the previous settings \
-                           return. Also works while this window is closed.";
+                           return. Also works while HorsePower is in the tray.";
         const WHEN: &str = "One profile can be set for battery and one for plugged in.";
         let mut save = None;
         let mut new = false;
@@ -1406,13 +1509,26 @@ impl eframe::App for App {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+        if !self.to_tray {
+            tray::close();
+        } else if !instance::exists(instance::BACKGROUND) {
+            let _ = start(Some("--tray"));
+        }
     }
 
     // Also called while minimised.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        // Putting settings back takes a moment; a new start must not find this window.
-        if ctx.input(|i| i.viewport().close_requested()) {
+        let (closing, minimised) = ctx.input(|i| {
+            let window = i.viewport();
+            (window.close_requested(), window.minimized == Some(true))
+        });
+        if closing {
+            self.to_tray |= self.options.close_to_tray;
+            // Putting settings back takes a moment; a new start must not find this window.
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        } else if minimised && self.options.minimise_to_tray && !self.to_tray {
+            self.to_tray = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 
@@ -1479,13 +1595,12 @@ fn main() -> eframe::Result {
     if environment::repair().is_none() {
         std::process::exit(1);
     }
-    // The one argument, used by the logon task.
-    if std::env::args_os()
-        .skip(1)
-        .eq([OsString::from("--background")])
-    {
-        background();
-        return Ok(());
+    // The only two arguments: from the sign-in task, and from a window that closes.
+    for (argument, at_sign_in) in [("--background", true), ("--tray", false)] {
+        if std::env::args_os().skip(1).eq([OsString::from(argument)]) {
+            background(at_sign_in);
+            return Ok(());
+        }
     }
     // Held until exit, after the worker has put everything back.
     let start = Instant::now();
@@ -1526,6 +1641,12 @@ fn main() -> eframe::Result {
             let (commands, command_queue) = channel();
             let (state_sender, states) = channel();
             widgets::theme(&context.egui_ctx);
+            let starts_with_windows = options::starts_with_windows();
+            if let (Some(_), Ok(handle)) = (starts_with_windows, context.window_handle()) {
+                if let RawWindowHandle::Win32(window) = handle.as_raw() {
+                    let _ = taskbar::identify(HWND(window.hwnd.get() as *mut _));
+                }
+            }
             let window = context.egui_ctx.clone();
             let worker = std::thread::spawn(move || worker(command_queue, state_sender, window));
             let (device_sender, device_reader) = channel();
@@ -1563,9 +1684,13 @@ fn main() -> eframe::Result {
                 worker: Some(worker),
                 dimmer: None,
                 external_displays: external_display::Controls::new(context.egui_ctx.clone()),
+                hp_software: hp_software::Controls::new(context.egui_ctx.clone()),
                 mic_mode: noise::MODES[0].0,
                 device_reader,
                 device: Vec::new(),
+                options: options::read(),
+                starts_with_windows,
+                to_tray: false,
             }))
         }),
     )

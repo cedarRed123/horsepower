@@ -730,6 +730,7 @@ name = "hp-control"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "raw-window-handle",
  "windows",
  "windows-core",
  "winresource",

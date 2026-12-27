@@ -41,6 +41,8 @@ pub mod icon {
     pub const SLIDERS: &str = "\u{e9e9}";
     pub const LAPTOP: &str = "\u{e7f8}";
     pub const HELP: &str = "\u{e897}";
+    pub const GEAR: &str = "\u{e713}";
+    pub const POWER: &str = "\u{e7e8}";
 }
 
 const PANEL_WIDTH: f32 = 680.0;

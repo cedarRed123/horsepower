@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 #[cfg(all(test, windows))]
-#[allow(dead_code)] // for the profiles
+#[allow(dead_code)] // for the store
 mod account;
 #[cfg(windows)]
 mod bios;
@@ -11,16 +11,31 @@ mod cache;
 #[cfg(windows)]
 #[allow(dead_code)] // the app uses the rest
 mod environment;
+#[cfg(all(test, windows))]
+#[allow(dead_code)] // only for the tests of the next one
+mod foreground;
+#[cfg(all(test, windows))]
+#[allow(dead_code)] // only its tests run here
+mod hp_software;
+#[cfg(all(test, windows))]
+#[allow(dead_code)] // for the HP software
+mod links;
 #[cfg(any(windows, test))]
 mod modes;
 #[cfg(windows)]
 mod platform;
-#[cfg(all(test, windows))]
-#[allow(dead_code)] // only its tests run here
-mod profiles;
 #[cfg(test)]
 #[allow(dead_code)] // only its tests run here
 mod settings;
+#[cfg(all(test, windows))]
+#[allow(dead_code)] // only its test runs here
+mod store;
+#[cfg(all(test, windows))]
+#[allow(dead_code)] // for the HP software
+mod tasks;
+#[cfg(all(test, windows))]
+#[allow(dead_code)] // for the HP software
+mod widgets;
 
 const USAGE: &str = "Usage: hp-control <open|status|cached-status|list|set PROFILE>";
 

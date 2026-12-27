@@ -1,15 +1,15 @@
 //! Which app has the focus, and which apps have a window open.
 
 use windows::core::{BOOL, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, TRUE};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, TRUE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetForegroundWindow, GetWindow, GetWindowLongW,
-    GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible, SwitchToThisWindow,
-    GWL_EXSTYLE, GW_OWNER, WS_EX_TOOLWINDOW,
+    GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
+    SwitchToThisWindow, GWL_EXSTYLE, GW_OWNER, WM_CLOSE, WS_EX_TOOLWINDOW,
 };
 
 use crate::settings::app_name;
@@ -23,7 +23,8 @@ fn process(window: HWND) -> u32 {
     id
 }
 
-fn path(id: u32) -> Option<String> {
+/// The full path of the program a process runs.
+pub fn path(id: u32) -> Option<String> {
     let mut path = [0u16; 1024];
     let mut length = path.len() as u32;
     unsafe {
@@ -101,25 +102,43 @@ unsafe extern "system" fn collect(window: HWND, list: LPARAM) -> BOOL {
     TRUE
 }
 
+/// Whether it belongs to another process of this same exe.
+pub fn same_program(window: HWND) -> bool {
+    let (id, own) = (process(window), std::process::id());
+    id != own && path(id).is_some_and(|other| Some(other) == path(own))
+}
+
 unsafe extern "system" fn other_instance(window: HWND, found: LPARAM) -> BOOL {
     // SAFETY: `found` points at the caller's Option for the whole enumeration.
     let found = unsafe { &mut *(found.0 as *mut Option<HWND>) };
-    let (id, own) = (process(window), std::process::id());
-    if id != own && shown(window) && path(id).is_some_and(|other| Some(other) == path(own)) {
+    if shown(window) && same_program(window) {
         *found = Some(window);
     }
     BOOL::from(found.is_none())
 }
 
-/// Brings the window of another process of this same exe to the front, if any.
-pub fn show_other_instance() -> bool {
+/// The window of another process of this same exe, if any.
+fn find_other_instance() -> Option<HWND> {
     let mut found = None::<HWND>;
     let pointer = LPARAM(&mut found as *mut _ as isize);
     let _ = unsafe { EnumWindows(Some(other_instance), pointer) };
-    let Some(window) = found else { return false };
+    found
+}
+
+/// Brings that window to the front. `false` if there is none.
+pub fn show_other_instance() -> bool {
+    let Some(window) = find_other_instance() else {
+        return false;
+    };
     // Unlike SetForegroundWindow this also works for a process that a task started.
     unsafe { SwitchToThisWindow(window, true) };
     true
+}
+
+pub fn close_other_instance() {
+    if let Some(window) = find_other_instance() {
+        let _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    }
 }
 
 /// Exe names of the apps with a window on screen or minimised.
