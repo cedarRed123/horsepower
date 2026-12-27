@@ -1506,16 +1506,25 @@ impl App {
             State::Installed => ("Restarting...".to_owned(), None),
             State::Failed(error) => (error.clone(), Some("Try again")),
         };
-        let clicked = rows.full(|ui| {
+        let (clicked, news) = rows.full(|ui| {
             ui.add(egui::Label::new(text).wrap());
-            match button {
-                Some(button) => ui.add(pill(button)).clicked(),
-                None => {
-                    ui.spinner();
-                    false
-                }
-            }
+            ui.horizontal(|ui| {
+                let clicked = match button {
+                    Some(button) => ui.add(pill(button)).clicked(),
+                    None => {
+                        ui.spinner();
+                        false
+                    }
+                };
+                let hint = "Opens the notes of the latest version in your browser.";
+                let news = ui.add(pill("What's new")).on_hover_text(hint);
+                (clicked, news.clicked())
+            })
+            .inner
         });
+        if news {
+            self.error = links::open(RELEASES).err();
+        }
         if !clicked {
             return;
         }

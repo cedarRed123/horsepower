@@ -110,7 +110,7 @@ Once installed, open HorsePower from its Start menu entry and nothing in normal 
 
 ### Updates
 
-When the window opens, HorsePower asks GitHub whether there is a newer release. If there is, the start page shows an "Update available" button and a badge on Settings. "Update now" there downloads it, replaces the installed exe and restarts HorsePower. Nothing is installed without that click, and "Check for updates" turns the question off. GitHub sees your IP address and the name "HorsePower", as with any visit; nothing else is sent.
+When the window opens, HorsePower asks GitHub whether there is a newer release. If there is, the start page shows an "Update available" button and a badge on Settings. "What's new" there opens the release notes. "Update now" downloads it, replaces the installed exe and restarts HorsePower. Nothing is installed without that click, and "Check for updates" turns the question off. GitHub sees your IP address and the name "HorsePower", as with any visit; nothing else is sent.
 
 The download comes from this repository's releases over HTTPS, must be a newer version and must have the SHA-256 that GitHub lists for it. That protects against a damaged or swapped file, not against someone who can publish releases in this repository: as with a manual download, you trust that account. The exe is not signed.
 
