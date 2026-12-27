@@ -161,6 +161,12 @@ Performance uses the Windows "Best performance" mode, Power Saver uses "Best pow
 
 `verify.ps1` records the current profile, switches to another, reads it back after 10 seconds, restores the original and prints the results. Run it from an administrator terminal with `powershell -NoProfile -File .\verify.ps1` (see the warning under Command line). It changes BIOS settings. It passed on the test laptop on battery (Power Saver, Performance, Power Saver).
 
+## License
+
+The code is under the [MIT License](LICENSE): use, change and share it as you like, as long as you keep the copyright notice. It comes without any warranty.
+
+The license does not cover the icon, which contains artwork and trademarks of others (see below), and gives no right to use the names or logos of HP or the Rust Foundation. The licenses of the Rust packages inside the published exe are in `THIRD-PARTY-LICENSES.txt` with each release. The laptop picture on the start page is AI-generated and does not show an HP product.
+
 ## Icon credits
 
 The "hp" circle paths are from Wikimedia Commons "HP logo 2012.svg" (public domain, HP trademark). The gear is from the Rust logo by the Rust Foundation ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), Rust trademark), recoloured and with the "R" removed. HorsePower is not affiliated with or endorsed by HP or the Rust Foundation.
