@@ -42,7 +42,7 @@ Battery, plugged-in and app profiles switch by themselves. Those switches can wr
 
 With the installed app this also works while the window is closed: the same exe, run as `horsepower.exe --background`, starts when you sign in and shows only a tray icon. Click the icon to open the window; right-click it for Exit, which ends HorsePower until you open it or sign in again. The window is a separate process, so closing it to the tray frees its memory. While no saved profile is automatic it only re-reads the profile list every few seconds; otherwise it checks the focused app and power source every second. It switches only while no HorsePower window is open. Opening the window hands over to it: an app profile is put back, and applies again when you return to the app. Closing the window hands back. Without the install, close to tray starts the same tray icon, but nothing starts at sign-in.
 
-- Like the window, it reacts to changes of power source: signing in does not by itself apply the battery or plugged-in profile.
+- At sign-in, and whenever the window or tray process starts switching, HorsePower reads whether the PC is on battery or plugged in and applies that power source's profile if one is saved. Later plug and unplug events still switch as before.
 - It shows no errors. A change that fails is not retried until the next switch.
 - Another program that also changes the power plan when the charger is connected or removed can override the profile. Each plan keeps its own screen brightness, so the brightness changes with it.
 - If it is ended while an app profile is applied (sign-out, shutdown, reinstall or uninstall), that profile's settings stay.

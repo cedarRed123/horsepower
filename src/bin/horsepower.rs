@@ -540,10 +540,10 @@ struct Switcher {
 }
 
 impl Switcher {
-    /// Only later changes of power source count.
+    /// The first known power source is applied on the first tick, then later changes.
     fn new() -> Self {
         Self {
-            on_ac: on_ac(),
+            on_ac: None,
             active: None,
             seen: None,
             focused: None,
@@ -604,7 +604,10 @@ impl Switcher {
             }
         }
         let now = on_ac();
-        let moved = now.is_some() && self.on_ac.is_some() && now != self.on_ac;
+        let previous = self.on_ac;
+        let moved = now.is_some() && previous.is_some() && now != previous;
+        // Sign-in and a newly started switcher have no previous source yet.
+        let started = previous.is_none() && now.is_some();
         self.on_ac = now.or(self.on_ac);
         if moved {
             if let Some(active) = &mut self.active {
@@ -627,8 +630,8 @@ impl Switcher {
                 errors.extend(error);
             }
         }
-        // Plugging in or unplugging applies that power source's profile.
-        if moved {
+        // The first known source, and later plug or unplug, apply that profile.
+        if started || moved {
             let power = now.map(When::power);
             if let Some(profile) = saved.iter().find(|p| Some(p.when) == power) {
                 // Underneath an app profile, so leaving the app keeps the power one.
@@ -642,15 +645,17 @@ impl Switcher {
                     errors.extend(error);
                 }
                 switched = true;
-            } else if let Some(active) = &self.active {
-                // Its power mode has only been set for the other source.
-                let mode = active.profile.changes.iter();
-                let mode: Vec<_> = mode
-                    .filter(|change| matches!(change, Change::PowerMode(_)))
-                    .cloned()
-                    .collect();
-                errors.extend(apply_all(bios, &mode, Vec::new()).1);
-                switched = true;
+            } else if moved {
+                if let Some(active) = &self.active {
+                    // Its power mode has only been set for the other source.
+                    let mode = active.profile.changes.iter();
+                    let mode: Vec<_> = mode
+                        .filter(|change| matches!(change, Change::PowerMode(_)))
+                        .cloned()
+                        .collect();
+                    errors.extend(apply_all(bios, &mode, Vec::new()).1);
+                    switched = true;
+                }
             }
         }
         switched
