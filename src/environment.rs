@@ -96,7 +96,7 @@ pub fn clean() -> Option<Vec<(&'static str, OsString)>> {
 pub fn protected(root: &Path, path: PathBuf) -> Option<PathBuf> {
     let real = path.canonicalize().ok()?;
     let inside = real.starts_with(root.canonicalize().ok()?);
-    (inside && real.is_file()).then_some(path)
+    (inside && real.is_file()).then_some(real)
 }
 
 #[cfg(test)]
@@ -141,7 +141,10 @@ mod tests {
     fn accepts_only_files_inside_the_folder() {
         let system = windows_folder().unwrap().join("System32");
         let file = system.join("kernel32.dll");
-        assert_eq!(protected(&system, file.clone()), Some(file));
+        assert_eq!(
+            protected(&system, file.clone()),
+            Some(file.canonicalize().unwrap())
+        );
         assert_eq!(protected(&system, system.join(r"..\explorer.exe")), None);
         assert_eq!(protected(&system, system.join("missing.exe")), None);
     }

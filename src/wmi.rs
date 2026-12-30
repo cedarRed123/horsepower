@@ -205,7 +205,9 @@ impl BiosSwitch {
         if code != 0 {
             return Err(windows::core::Error::new(
                 E_FAIL,
-                format!("BIOS returned code {code}"),
+                format!(
+                    "BIOS returned code {code}. If a BIOS setup password is set, HorsePower cannot change this switch."
+                ),
             ));
         }
         let actual = match self {

@@ -72,7 +72,7 @@ use links::Target;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use settings::{Change, Profile, When};
 use widgets::{card, icon, panel, pill, preview_every, restore_default, tile, Rows};
-use widgets::{ACCENT, BACKGROUND, BADGE, MUTED, SAND};
+use widgets::{ACCENT, BACKGROUND, BADGE, MUTED, RAISED, SAND, SURFACE};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::{
@@ -82,7 +82,7 @@ use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use wmi::{BiosSwitch, BiosSwitches};
 
 const LOGO: &[u8] = include_bytes!("../assets/horsepower.png");
-const RELEASES: Target = Target::Page("https://github.com/cedarRed123/horsepower/releases/latest");
+const RELEASES: Target = Target::Page("https://github.com/cedarRed123/horsepower/releases");
 const MYHP: &str = "AD2F1837.myHP_v10z8vjag6ke6";
 const SUPPORT: &[(&str, Target)] = &[
     (
@@ -685,7 +685,7 @@ fn open_window() {
 /// that does not close to the tray.
 fn background(at_sign_in: bool) {
     // The check needs the window, so nothing runs before that has been opened.
-    if !options::compatible() {
+    if !options::compatible_for_this_bios() {
         return;
     }
     let Some((_only, false)) = instance::Named::create(instance::BACKGROUND) else {
@@ -725,12 +725,13 @@ fn switch_profiles(stopped: Receiver<()>) {
                 if bios.is_none() {
                     bios = bios::Bios::connect().ok();
                 }
-                // Nobody is there to show errors to.
+                let mut errors = Vec::new();
                 switcher.get_or_insert_with(Switcher::new).tick(
                     bios.as_ref(),
                     &saved,
-                    &mut Vec::new(),
+                    &mut errors,
                 );
+                let _ = options::set_switch_error((!errors.is_empty()).then(|| errors.join("\n")).as_deref());
             }
         } else {
             // Hand over: put back what an app profile changed, then let go.
@@ -976,6 +977,31 @@ struct App {
     show_setup: bool,
 }
 
+/// Split GitHub notes into titled cards. A body with no headings stays one card.
+fn notes_sections(body: &str) -> Vec<(String, String)> {
+    let mut sections = Vec::new();
+    let mut title = String::new();
+    let mut lines = Vec::new();
+    let flush = |title: &mut String, lines: &mut Vec<String>, sections: &mut Vec<(String, String)>| {
+        let text = notes_text(&lines.join("\n"));
+        if !title.is_empty() || !text.is_empty() {
+            sections.push((title.clone(), text));
+        }
+        title.clear();
+        lines.clear();
+    };
+    for line in body.lines() {
+        if let Some(heading) = line.trim().strip_prefix('#') {
+            flush(&mut title, &mut lines, &mut sections);
+            title = heading.trim_start_matches('#').trim().to_owned();
+        } else {
+            lines.push(line.to_owned());
+        }
+    }
+    flush(&mut title, &mut lines, &mut sections);
+    sections
+}
+
 /// Release notes as plain text: drop the markup GitHub uses, keep the words.
 fn notes_text(body: &str) -> String {
     body.lines()
@@ -1127,7 +1153,7 @@ impl App {
             commands,
             states,
             state: None,
-            error: None,
+            error: options::switch_error(),
             logo,
             notebook: eframe::icon_data::from_png_bytes(include_bytes!(
                 "../assets/notebook-hero.png"
@@ -1155,7 +1181,12 @@ impl App {
             options,
             starts_with_windows,
             to_tray: false,
-            updates: update::Updates::new(context.clone(), options.check_for_updates),
+            updates: update::Updates::new(
+                context.clone(),
+                options.check_for_updates,
+                options.update_channel,
+                options::channel_chosen(),
+            ),
             restart: false,
             show_notes: false,
             show_setup: false,
@@ -1561,14 +1592,41 @@ impl App {
                         never installed without a click.";
             let on = rows.switch("Check for updates", hint, Some(options.check_for_updates));
             options.check_for_updates = on.unwrap_or(options.check_for_updates);
+            let hint = "Stable offers full GitHub releases. Pre / nightly also offers alpha, beta, and other pre-releases.";
+            rows.full(|ui| {
+                ui.label("Update channel");
+                ui.horizontal(|ui| {
+                    for channel in [options::Channel::Stable, options::Channel::Nightly] {
+                        if ui
+                            .selectable_label(options.update_channel == channel, channel.label())
+                            .on_hover_text(hint)
+                            .clicked()
+                        {
+                            options.update_channel = channel;
+                        }
+                    }
+                });
+            });
             self.update_row(rows);
+            let hint = "Runs the first-run feature check again the next time HorsePower opens.";
+            if rows.full(|ui| ui.add(pill("Check this PC again")).on_hover_text(hint).clicked()) {
+                let _ = options::clear_compatible();
+                self.error = Some(
+                    "Close this window and open HorsePower again to check this PC. Opening it from the tray is enough."
+                        .to_owned(),
+                );
+            }
         });
-        if self.show_notes {
-            self.notes_card(ui);
-        }
         if options != self.options {
+            let channel_changed = options.update_channel != self.options.update_channel;
             match options::write(options) {
-                Ok(()) => self.options = options,
+                Ok(()) => {
+                    if channel_changed {
+                        let _ = options::set_update_channel(options.update_channel, true);
+                        self.updates.set_channel(options.update_channel);
+                    }
+                    self.options = options;
+                }
                 Err(err) => self.error = Some(format!("Could not save that: {err}")),
             }
         }
@@ -1663,11 +1721,17 @@ impl App {
                         ui.add_space(16.0);
                         ui.horizontal(|ui| {
                             if ui.add(pill("Try again")).clicked() {
-                                self.updates.check();
-                                self.show_setup = false;
+                                if self.updates.can_install {
+                                    self.updates.install();
+                                } else {
+                                    self.updates.check();
+                                }
                             }
                             if ui.add(pill("Close")).clicked() {
                                 self.show_setup = false;
+                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(
+                                    "HorsePower".to_owned(),
+                                ));
                             }
                         });
                     }
@@ -1675,38 +1739,103 @@ impl App {
             });
     }
 
-    fn notes_card(&mut self, ui: &mut egui::Ui) {
-        panel(ui, "What's new", |rows| {
-            rows.full(|ui| match &self.updates.notes {
-                Some(release) => {
-                    ui.label(
-                        egui::RichText::new(format!("Version {}", release.name()))
-                            .size(16.0)
-                            .strong(),
-                    );
-                    let notes = notes_text(&release.body);
-                    if notes.is_empty() {
-                        ui.label(egui::RichText::new("This version has no notes.").color(MUTED));
-                    } else {
-                        ui.add(egui::Label::new(notes).wrap());
+    fn notes_popup(&mut self, ui: &mut egui::Ui) {
+        let mut open = true;
+        egui::Window::new("What's new")
+            .collapsible(false)
+            .resizable(true)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_size([640.0, 520.0])
+            .open(&mut open)
+            .frame(
+                egui::Frame::window(ui.style())
+                    .fill(SURFACE)
+                    .corner_radius(16.0)
+                    .inner_margin(20.0),
+            )
+            .show(ui.ctx(), |ui| {
+                match &self.updates.notes {
+                    Some(release) => {
+                        ui.horizontal(|ui| {
+                            if let Some(logo) = &self.logo {
+                                ui.add(egui::Image::new((logo.id(), egui::vec2(28.0, 28.0))));
+                            }
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "What's new in HorsePower {}",
+                                        release.name()
+                                    ))
+                                    .size(20.0)
+                                    .strong(),
+                                );
+                                if !release.published.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "Released {}",
+                                            release.published
+                                        ))
+                                        .color(MUTED),
+                                    );
+                                }
+                            });
+                        });
+                        ui.add_space(10.0);
+                        egui::ScrollArea::vertical()
+                            .max_height(360.0)
+                            .show(ui, |ui| {
+                                let sections = notes_sections(&release.body);
+                                if sections.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new("This version has no notes.")
+                                            .color(MUTED),
+                                    );
+                                } else {
+                                    for (title, body) in sections {
+                                        egui::Frame::new()
+                                            .fill(RAISED)
+                                            .corner_radius(12.0)
+                                            .inner_margin(12.0)
+                                            .show(ui, |ui| {
+                                                if !title.is_empty() {
+                                                    ui.label(
+                                                        egui::RichText::new(title).strong(),
+                                                    );
+                                                }
+                                                ui.add(egui::Label::new(body).wrap());
+                                            });
+                                        ui.add_space(8.0);
+                                    }
+                                }
+                            });
+                    }
+                    None if matches!(self.updates.state, update::State::Checking) => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Loading the notes...");
+                        });
+                    }
+                    None => {
+                        ui.label(
+                            egui::RichText::new("The notes could not be loaded.").color(MUTED),
+                        );
                     }
                 }
-                None if matches!(self.updates.state, update::State::Checking) => {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("Loading the notes...");
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.add(pill("View on GitHub")).clicked() {
+                        self.error = links::open(RELEASES).err();
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(pill("Close")).clicked() {
+                            self.show_notes = false;
+                        }
                     });
-                }
-                None => {
-                    ui.label(egui::RichText::new("The notes could not be loaded.").color(MUTED));
-                }
+                });
             });
-            rows.full(|ui| {
-                if ui.add(pill("Close")).clicked() {
-                    self.show_notes = false;
-                }
-            });
-        });
+        if !open {
+            self.show_notes = false;
+        }
     }
 
     fn profiles_tab(&mut self, ui: &mut egui::Ui, out: &mut Vec<Change>) {
@@ -1746,6 +1875,10 @@ impl App {
         for profile in &self.saved {
             panel(ui, &profile.name, |rows| {
                 let mut edited = profile.clone();
+                rows.fact(
+                    "Includes",
+                    "The settings saved with this profile. Battery extender, Speaker Swap, and the equalizer are not included.",
+                );
                 rows.row("While using", APP, |ui| {
                     app_picker(ui, &profile.name, &mut edited.app);
                 });
@@ -1832,6 +1965,15 @@ impl eframe::App for App {
             let window = i.viewport();
             (window.close_requested(), window.minimized == Some(true))
         });
+        if closing
+            && matches!(
+                self.updates.state,
+                update::State::Installing | update::State::Installed
+            )
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            return;
+        }
         if closing {
             self.to_tray |= self.options.close_to_tray;
             // Putting settings back takes a moment; a new start must not find this window.
@@ -1860,6 +2002,10 @@ impl eframe::App for App {
             self.restart = true;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
+        if self.options.update_channel != self.updates.channel() {
+            self.options.update_channel = self.updates.channel();
+            let _ = options::set_update_channel(self.options.update_channel, false);
+        }
         if self.show_setup {
             return self.setup_window(ui);
         }
@@ -1872,8 +2018,14 @@ impl eframe::App for App {
             )
             .show(ui, |ui| {
                 // Keep hardware errors visible while the controls scroll.
-                if let Some(err) = &self.error {
-                    ui.colored_label(ui.visuals().error_fg_color, err);
+                if let Some(err) = self.error.clone() {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(ui.visuals().error_fg_color, err);
+                        if ui.small_button("Dismiss").clicked() {
+                            let _ = options::set_switch_error(None);
+                            self.error = None;
+                        }
+                    });
                 }
                 // Each page keeps its own place.
                 let page = self.tab.map_or("dashboard", Tab::label);
@@ -1885,6 +2037,9 @@ impl eframe::App for App {
                         None => self.dashboard(ui),
                     });
             });
+        if self.show_notes {
+            self.notes_popup(ui);
+        }
         // Only now, so that a number typed just before the click still counts.
         if let Some(tab) = go {
             self.tab = tab;
@@ -1919,7 +2074,7 @@ impl Gate {
         logo: Option<egui::TextureHandle>,
         starts_with_windows: Option<bool>,
     ) -> Self {
-        let stage = if options::compatible() {
+        let stage = if options::compatible_for_this_bios() {
             let app = App::new(context, logo.clone(), starts_with_windows);
             Stage::Open(Box::new(app))
         } else {

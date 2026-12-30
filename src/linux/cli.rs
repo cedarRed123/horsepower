@@ -2,7 +2,7 @@
 
 use super::{audio, backlight, bioscfg, conflict, device, power, profile};
 
-const USAGE: &str = "Usage: hp-control <status|list|set PROFILE|brightness [PERCENT]|fan on|off|battery-extender on|off>";
+const USAGE: &str = "Usage: hp-control <status|probe|list|set PROFILE|brightness [PERCENT]|fan on|off|battery-extender on|off>";
 
 fn print_status() -> Result<(), String> {
     let device = device::read();
@@ -70,6 +70,50 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         [command] if command == "status" => print_status(),
+        [command] if command == "probe" => {
+            print_status()?;
+            println!(
+                "Profiles: {}",
+                if profile::read().is_ok() {
+                    "available"
+                } else {
+                    "missing"
+                }
+            );
+            println!(
+                "BIOS switches: {}",
+                if bioscfg::switches().is_empty() {
+                    "missing"
+                } else {
+                    "available"
+                }
+            );
+            println!(
+                "Brightness: {}",
+                if backlight::percent().is_some() {
+                    "available"
+                } else {
+                    "missing"
+                }
+            );
+            println!(
+                "Audio: {}",
+                if audio::volume().is_some() {
+                    "available"
+                } else {
+                    "missing"
+                }
+            );
+            println!(
+                "Microphone: {}",
+                if audio::mic_volume().is_some() {
+                    "available"
+                } else {
+                    "missing"
+                }
+            );
+            Ok(())
+        }
         [command] if command == "list" => {
             let profiles = profile::read()?;
             for choice in profiles.choices {

@@ -20,6 +20,10 @@ mod hp_software;
 #[cfg(all(test, windows))]
 #[allow(dead_code)] // for the HP software
 mod links;
+#[cfg(all(test, windows))]
+#[allow(dead_code)] // only the sysfs allowlist tests run here
+#[path = "linux/elevate.rs"]
+mod linux_elevate;
 #[cfg(any(windows, test))]
 mod modes;
 #[cfg(windows)]
@@ -44,7 +48,7 @@ mod widgets;
 const USAGE: &str = "Usage: hp-control <open|status|cached-status|list|set PROFILE>";
 #[cfg(not(windows))]
 const USAGE: &str =
-    "Usage: hp-control <status|list|set PROFILE|brightness [PERCENT]|fan on|off|battery-extender on|off>";
+    "Usage: hp-control <status|probe|list|set PROFILE|brightness [PERCENT]|fan on|off|battery-extender on|off>";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Action {
@@ -134,6 +138,18 @@ fn run_platform(_: Action) -> Result<ExitCode, String> {
 
 fn main() -> ExitCode {
     // This tool is run elevated too. Before any thread or COM call.
+    #[cfg(windows)]
+    if unsafe {
+        windows::Win32::System::LibraryLoader::SetDefaultDllDirectories(
+            windows::Win32::System::LibraryLoader::LOAD_LIBRARY_SEARCH_SYSTEM32
+                | windows::Win32::System::LibraryLoader::LOAD_LIBRARY_SEARCH_APPLICATION_DIR,
+        )
+    }
+    .is_err()
+    {
+        eprintln!("Could not restrict DLL loading.");
+        return ExitCode::FAILURE;
+    }
     #[cfg(windows)]
     if environment::repair().is_none() {
         eprintln!("Could not reset the Windows folder variables.");

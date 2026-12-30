@@ -197,6 +197,17 @@ fn start_type(name: &str) -> Result<u32> {
 }
 
 fn set_start_type(name: &str, start: u32) -> Result<()> {
+    if ![
+        SERVICE_AUTO_START.0,
+        SERVICE_DEMAND_START.0,
+        SERVICE_DISABLED.0,
+    ]
+    .contains(&start)
+    {
+        return Err(Error::from_hresult(
+            windows::Win32::Foundation::E_INVALIDARG,
+        ));
+    }
     let service = service(name, SERVICE_CHANGE_CONFIG)?;
     unsafe {
         ChangeServiceConfigW(
@@ -505,6 +516,21 @@ impl Known {
                 return Ok(());
             }
             for id in open {
+                let Some(path) = foreground::path(id).map(|path| path.to_lowercase()) else {
+                    continue;
+                };
+                let files = known_folder(&FOLDERID_ProgramFiles)
+                    .and_then(|files| Some(files.to_str()?.to_lowercase()));
+                let Some(files) = files else {
+                    continue;
+                };
+                let service = match self.kind {
+                    Kind::Service(name) => service_process(name),
+                    Kind::App { .. } => None,
+                };
+                if !self.owns(id, &path, service, &files) {
+                    continue;
+                }
                 unsafe {
                     // Refused for one that is already ending.
                     if let Ok(process) = OpenProcess(PROCESS_TERMINATE, false, id) {

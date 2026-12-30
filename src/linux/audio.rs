@@ -33,8 +33,13 @@ fn parse_pactl(text: &str) -> Option<u8> {
         .ok()
 }
 
-pub fn volume() -> Option<Volume> {
-    if let Some(text) = run("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]) {
+fn volume_for(sink: bool) -> Option<Volume> {
+    let wpctl = if sink {
+        "@DEFAULT_AUDIO_SINK@"
+    } else {
+        "@DEFAULT_AUDIO_SOURCE@"
+    };
+    if let Some(text) = run("wpctl", &["get-volume", wpctl]) {
         let (percent, muted) = parse_wpctl(&text)?;
         return Some(Volume {
             percent,
@@ -42,9 +47,15 @@ pub fn volume() -> Option<Volume> {
             backend: "PipeWire",
         });
     }
-    let text = run("pactl", &["get-sink-volume", "@DEFAULT_SINK@"])?;
+    let (get_volume, get_mute) = if sink {
+        ("get-sink-volume", "get-sink-mute")
+    } else {
+        ("get-source-volume", "get-source-mute")
+    };
+    let target = if sink { "@DEFAULT_SINK@" } else { "@DEFAULT_SOURCE@" };
+    let text = run("pactl", &[get_volume, target])?;
     let percent = parse_pactl(&text)?;
-    let muted = run("pactl", &["get-sink-mute", "@DEFAULT_SINK@"])
+    let muted = run("pactl", &[get_mute, target])
         .map(|text| text.to_ascii_lowercase().contains("yes"))
         .unwrap_or(false);
     Some(Volume {
@@ -54,41 +65,73 @@ pub fn volume() -> Option<Volume> {
     })
 }
 
-pub fn set_volume(percent: u8) -> Result<Volume, String> {
+pub fn volume() -> Option<Volume> {
+    volume_for(true)
+}
+
+pub fn mic_volume() -> Option<Volume> {
+    volume_for(false)
+}
+
+fn set_volume_for(sink: bool, percent: u8) -> Result<Volume, String> {
     let percent = percent.min(100);
-    if run("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]).is_some() {
+    let wpctl = if sink {
+        "@DEFAULT_AUDIO_SINK@"
+    } else {
+        "@DEFAULT_AUDIO_SOURCE@"
+    };
+    if run("wpctl", &["get-volume", wpctl]).is_some() {
         let value = format!("{:.2}", f32::from(percent) / 100.0);
-        if run("wpctl", &["set-volume", "@DEFAULT_AUDIO_SINK@", &value]).is_none() {
+        if run("wpctl", &["set-volume", wpctl, &value]).is_none() {
             return Err("Could not change the PipeWire volume.".to_owned());
         }
-    } else if run(
-        "pactl",
-        &["set-sink-volume", "@DEFAULT_SINK@", &format!("{percent}%")],
-    )
-    .is_none()
-    {
-        return Err("No PipeWire or PulseAudio sink is available.".to_owned());
+    } else {
+        let command = if sink {
+            "set-sink-volume"
+        } else {
+            "set-source-volume"
+        };
+        let target = if sink { "@DEFAULT_SINK@" } else { "@DEFAULT_SOURCE@" };
+        if run("pactl", &[command, target, &format!("{percent}%")]).is_none() {
+            return Err("No PipeWire or PulseAudio device is available.".to_owned());
+        }
     }
-    volume().ok_or_else(|| "Could not read the volume back.".to_owned())
+    volume_for(sink).ok_or_else(|| "Could not read the volume back.".to_owned())
+}
+
+fn set_mute_for(sink: bool, muted: bool) -> Result<Volume, String> {
+    let wpctl = if sink {
+        "@DEFAULT_AUDIO_SINK@"
+    } else {
+        "@DEFAULT_AUDIO_SOURCE@"
+    };
+    if run("wpctl", &["get-volume", wpctl]).is_some() {
+        let flag = if muted { "1" } else { "0" };
+        if run("wpctl", &["set-mute", wpctl, flag]).is_none() {
+            return Err("Could not change mute.".to_owned());
+        }
+    } else {
+        let command = if sink { "set-sink-mute" } else { "set-source-mute" };
+        let target = if sink { "@DEFAULT_SINK@" } else { "@DEFAULT_SOURCE@" };
+        if run("pactl", &[command, target, if muted { "1" } else { "0" }]).is_none() {
+            return Err("No PipeWire or PulseAudio device is available.".to_owned());
+        }
+    }
+    volume_for(sink).ok_or_else(|| "Could not read mute back.".to_owned())
+}
+
+pub fn set_volume(percent: u8) -> Result<Volume, String> {
+    set_volume_for(true, percent)
 }
 
 pub fn set_mute(muted: bool) -> Result<Volume, String> {
-    if run("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]).is_some() {
-        let flag = if muted { "1" } else { "0" };
-        if run("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", flag]).is_none() {
-            return Err("Could not change mute.".to_owned());
-        }
-    } else if run(
-        "pactl",
-        &[
-            "set-sink-mute",
-            "@DEFAULT_SINK@",
-            if muted { "1" } else { "0" },
-        ],
-    )
-    .is_none()
-    {
-        return Err("No PipeWire or PulseAudio sink is available.".to_owned());
-    }
-    volume().ok_or_else(|| "Could not read mute back.".to_owned())
+    set_mute_for(true, muted)
+}
+
+pub fn set_mic_volume(percent: u8) -> Result<Volume, String> {
+    set_volume_for(false, percent)
+}
+
+pub fn set_mic_mute(muted: bool) -> Result<Volume, String> {
+    set_mute_for(false, muted)
 }

@@ -85,6 +85,13 @@ impl Key {
         self.set(name, REG_SZ, &bytes)
     }
 
+    pub fn text(&self, name: &str) -> Option<String> {
+        self.texts()
+            .into_iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value)
+    }
+
     pub fn number(&self, name: &str) -> Option<u32> {
         let name = HSTRING::from(name);
         let (mut value, mut size) = (0u32, 4u32);

@@ -2,7 +2,7 @@
 
 use eframe::egui;
 
-use crate::linux::{audio, backlight, bioscfg, conflict, device, power, profile};
+use crate::linux::{audio, backlight, bioscfg, conflict, device, power, profile, update};
 use crate::widgets::{self, panel, pill, Rows};
 use crate::widgets::{BACKGROUND, MUTED, SAND};
 
@@ -28,6 +28,11 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs(3));
+        if let Some(percent) = backlight::percent() {
+            self.brightness = percent;
+        }
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -75,6 +80,46 @@ impl App {
             let others = conflict::active();
             if !others.is_empty() {
                 rows.fact("Also running", &others.join(", "));
+            }
+            rows.fact(
+                "Profiles",
+                &if profile::read().is_ok() {
+                    "available".to_owned()
+                } else {
+                    "missing".to_owned()
+                },
+            );
+            rows.fact(
+                "BIOS switches",
+                &if bioscfg::switches().is_empty() {
+                    "missing".to_owned()
+                } else {
+                    "available".to_owned()
+                },
+            );
+            rows.fact(
+                "Brightness",
+                &if backlight::percent().is_some() {
+                    "available".to_owned()
+                } else {
+                    "missing".to_owned()
+                },
+            );
+            rows.fact(
+                "Audio",
+                &if audio::volume().is_some() {
+                    "available".to_owned()
+                } else {
+                    "missing".to_owned()
+                },
+            );
+            if let Some(tag) = update::available() {
+                rows.fact("Update", &format!("{tag} is available"));
+                if rows.full(|ui| ui.add(pill("Open releases")).clicked()) {
+                    self.apply(update::open_page());
+                }
+            } else {
+                rows.fact("This version", update::VERSION);
             }
         });
     }
@@ -127,6 +172,17 @@ impl App {
             if rows.switch("Mute", "Default speakers.", Some(volume.muted)) == Some(!volume.muted) {
                 self.apply(audio::set_mute(!volume.muted).map(|_| ()));
             }
+            if let Some(mic) = audio::mic_volume() {
+                let mut mic_percent = mic.percent;
+                if let Some(next) = rows.slider("Microphone", ("", ""), &mut mic_percent) {
+                    self.apply(audio::set_mic_volume(next).map(|_| ()));
+                }
+                if rows.switch("Mute microphone", "Default microphone.", Some(mic.muted))
+                    == Some(!mic.muted)
+                {
+                    self.apply(audio::set_mic_mute(!mic.muted).map(|_| ()));
+                }
+            }
         });
     }
 
@@ -166,6 +222,12 @@ impl App {
             }
             if let Some(manufacturer) = &battery.manufacturer {
                 rows.fact("Manufacturer", manufacturer);
+            }
+            if let Some(model) = &battery.model {
+                rows.fact("Model", model);
+            }
+            if let Some(serial) = &battery.serial {
+                rows.fact("Serial", serial);
             }
         });
     }

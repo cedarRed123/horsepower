@@ -18,7 +18,22 @@ pub fn list() -> Result<Vec<Profile>> {
     Ok(profiles)
 }
 
+fn valid_name(name: &str) -> bool {
+    let name = name.trim();
+    !name.is_empty()
+        && name.len() <= 40
+        && name
+            .chars()
+            .all(|ch| !ch.is_control() && ch != '\\' && ch != '/')
+}
+
 fn write(profile: &Profile) -> Result<()> {
+    if !valid_name(&profile.name) {
+        return Err(windows::core::Error::new(
+            windows::Win32::Foundation::E_INVALIDARG,
+            "That profile name cannot be saved.",
+        ));
+    }
     key()?.set_text(&profile.name, &profile.encode())
 }
 

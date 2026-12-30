@@ -1,0 +1,68 @@
+#!/bin/sh
+# Write one allowed sysfs value. Installed as /usr/lib/horsepower/horsepower-write.
+# Allowed paths must be absolute, normalized, and free of "..":
+#   /sys/firmware/acpi/platform_profile
+#   /sys/class/platform-profile/<device>/profile
+#   /sys/class/firmware-attributes/hp-bioscfg/attributes/<attribute>/current_value
+#   /sys/class/backlight/<device>/brightness
+set -eu
+path=${1-}
+value=${2-}
+
+refuse() {
+  echo "Refusing to write $path" >&2
+  exit 1
+}
+
+one_name() {
+  case "$1" in
+    ""|"."|".."|*/*|*\\*) return 1 ;;
+  esac
+  return 0
+}
+
+# Reject traversal, relative paths, and non-normalized sysfs paths.
+case "$path" in
+  *..*|*'//'*) refuse ;;
+esac
+case "$path" in
+  /sys/*) ;;
+  *) refuse ;;
+esac
+case "$path" in
+  */./*|*/.|*/) refuse ;;
+esac
+
+allowed=0
+case "$path" in
+  /sys/firmware/acpi/platform_profile)
+    allowed=1
+    ;;
+  /sys/class/platform-profile/*/profile)
+    name=${path#/sys/class/platform-profile/}
+    name=${name%/profile}
+    if one_name "$name"; then
+      allowed=1
+    fi
+    ;;
+  /sys/class/firmware-attributes/hp-bioscfg/attributes/*/current_value)
+    name=${path#/sys/class/firmware-attributes/hp-bioscfg/attributes/}
+    name=${name%/current_value}
+    if one_name "$name"; then
+      allowed=1
+    fi
+    ;;
+  /sys/class/backlight/*/brightness)
+    name=${path#/sys/class/backlight/}
+    name=${name%/brightness}
+    if one_name "$name"; then
+      allowed=1
+    fi
+    ;;
+esac
+
+if [ "$allowed" -ne 1 ]; then
+  refuse
+fi
+
+printf '%s' "$value" > "$path"

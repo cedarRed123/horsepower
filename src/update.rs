@@ -7,12 +7,12 @@
 
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
 use eframe::egui;
 use windows::core::{w, HSTRING, PCWSTR};
-use windows::Data::Json::JsonObject;
+use windows::Data::Json::{JsonArray, JsonObject};
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
     WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, INTERNET_DEFAULT_HTTPS_PORT,
@@ -25,7 +25,23 @@ use windows::Win32::UI::Shell::FOLDERID_ProgramFiles;
 use crate::environment::known_folder;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-const LATEST: &str = "/repos/cedarRed123/horsepower/releases/latest";
+
+/// Which GitHub releases the updater offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Channel {
+    Stable,
+    Nightly,
+}
+
+impl Channel {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stable => "Stable",
+            Self::Nightly => "Pre / nightly",
+        }
+    }
+}
+const RELEASES: &str = "/repos/cedarRed123/horsepower/releases?per_page=100";
 const DOWNLOADS: &str = "/cedarRed123/horsepower/releases/download";
 const EXE: &str = "horsepower.exe";
 /// The version that was running during an update, until the next start.
@@ -38,9 +54,13 @@ type Version = (u32, u32, u32);
 #[derive(Clone, Debug, PartialEq)]
 pub struct Release {
     version: Version,
+    /// GitHub tag, including a leading v.
+    tag: String,
     sha256: [u8; 32],
     /// GitHub's release notes, shown in the window.
     pub body: String,
+    /// GitHub's published date, as YYYY-MM-DD when present.
+    pub published: String,
 }
 
 impl Release {
@@ -50,9 +70,10 @@ impl Release {
     }
 }
 
-/// `1.2.3`, and nothing else.
+/// `1.2.3`, or `1.2.3-alpha` and similar suffixes.
 fn version(text: &str) -> Option<Version> {
-    let mut parts = text.split('.').map(|part| {
+    let core = text.split(['-', '+']).next().unwrap_or(text);
+    let mut parts = core.split('.').map(|part| {
         let digits = !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
         digits.then(|| part.parse().ok()).flatten()
     });
@@ -80,9 +101,25 @@ fn sha256(data: &[u8]) -> Result<[u8; 32], String> {
     Ok(hash)
 }
 
+fn flag(object: &JsonObject, name: &str) -> bool {
+    object
+        .GetNamedBoolean(&HSTRING::from(name))
+        .ok()
+        .unwrap_or(false)
+}
+
+fn tag_is_prerelease(tag: &str) -> bool {
+    let tag = tag.to_ascii_lowercase();
+    ["-alpha", "-beta", "-rc", "-nightly", "-pre", ".alpha", ".beta"]
+        .iter()
+        .any(|marker| tag.contains(marker))
+}
+
 /// GitHub's description of a release.
-fn parse(json: &str) -> Option<Release> {
-    let release = JsonObject::Parse(&HSTRING::from(json)).ok()?;
+fn parse_object(release: &JsonObject) -> Option<(Release, bool)> {
+    if flag(release, "draft") {
+        return None;
+    }
     let tag = release.GetNamedString(&HSTRING::from("tag_name")).ok()?;
     let assets = release.GetNamedArray(&HSTRING::from("assets")).ok()?;
     let sha256 = (0..assets.Size().ok()?).find_map(|index| {
@@ -95,11 +132,47 @@ fn parse(json: &str) -> Option<Release> {
         .ok()
         .map(|text| text.to_string())
         .unwrap_or_default();
-    Some(Release {
-        version: version(tag.to_string().strip_prefix('v')?)?,
-        sha256,
-        body,
-    })
+    let published = release
+        .GetNamedString(&HSTRING::from("published_at"))
+        .ok()
+        .map(|text| text.to_string())
+        .and_then(|text| text.get(..10).map(str::to_owned))
+        .unwrap_or_default();
+    let tag = tag.to_string();
+    let prerelease = flag(release, "prerelease") || tag_is_prerelease(&tag);
+    Some((
+        Release {
+            version: version(tag.strip_prefix('v')?)?,
+            tag: tag.clone(),
+            sha256,
+            body,
+            published,
+        },
+        prerelease,
+    ))
+}
+
+#[cfg(test)]
+fn parse(json: &str) -> Option<Release> {
+    parse_object(&JsonObject::Parse(&HSTRING::from(json)).ok()?).map(|(release, _)| release)
+}
+
+fn parse_list(json: &str) -> Option<Vec<(Release, bool)>> {
+    let list = JsonArray::Parse(&HSTRING::from(json)).ok()?;
+    Some(
+        (0..list.Size().ok()?)
+            .filter_map(|index| parse_object(&list.GetObjectAt(index).ok()?))
+            .collect(),
+    )
+}
+
+fn pick(releases: &[(Release, bool)], channel: Channel) -> Option<Release> {
+    releases
+        .iter()
+        .filter(|(_, prerelease)| channel == Channel::Nightly || !*prerelease)
+        .map(|(release, _)| release)
+        .max_by_key(|release| release.version)
+        .cloned()
 }
 
 /// Closed when dropped.
@@ -203,20 +276,55 @@ fn request_with_progress(
     }
 }
 
-/// The latest release, newer than this one or not.
-fn latest() -> Result<Release, String> {
-    let json = get(w!("api.github.com"), LATEST)?;
-    parse(&String::from_utf8_lossy(&json))
-        .ok_or_else(|| "GitHub's answer about the latest release was not understood.".to_owned())
+fn current_is_prerelease() -> bool {
+    let path = format!("/repos/cedarRed123/horsepower/releases/tags/v{VERSION}");
+    get(w!("api.github.com"), &path)
+        .ok()
+        .and_then(|json| {
+            let object = JsonObject::Parse(&HSTRING::from(String::from_utf8_lossy(&json).as_ref())).ok()?;
+            let tag = object
+                .GetNamedString(&HSTRING::from("tag_name"))
+                .ok()?
+                .to_string();
+            Some(flag(&object, "prerelease") || tag_is_prerelease(&tag))
+        })
+        .unwrap_or(false)
 }
 
-/// The latest release, if it is newer than this one.
-fn check() -> Result<(Option<Release>, Release), String> {
-    let release = latest()?;
+/// If this copy is a GitHub pre-release and the user has not picked a channel,
+/// switch to Pre / nightly.
+fn resolved_channel(channel: Channel, chosen: bool) -> Channel {
+    if chosen {
+        return channel;
+    }
+    if current_is_prerelease() {
+        Channel::Nightly
+    } else {
+        channel
+    }
+}
+
+/// The newest release on this channel, newer than this one or not.
+fn latest(channel: Channel) -> Result<Release, String> {
+    let json = get(w!("api.github.com"), RELEASES)?;
+    let releases = parse_list(&String::from_utf8_lossy(&json))
+        .ok_or_else(|| "GitHub's answer about the latest release was not understood.".to_owned())?;
+    pick(&releases, channel)
+        .ok_or_else(|| "GitHub has no release for this update channel.".to_owned())
+}
+
+/// The latest release on this channel, if it is newer than this one.
+fn check(
+    channel: Channel,
+    chosen: bool,
+) -> Result<(Option<Release>, Release, Channel), String> {
+    let channel = resolved_channel(channel, chosen);
+    let release = latest(channel)?;
     let newer = (Some(release.version) > version(VERSION)).then_some(release.clone());
-    Ok((newer, release))
+    Ok((newer, release, channel))
 }
 
+#[cfg(test)]
 fn download(release: &Release) -> Result<Vec<u8>, String> {
     let exe = download_with_progress(release, |_, _| {})?;
     if sha256(&exe)? == release.sha256 {
@@ -230,7 +338,7 @@ fn download_with_progress(
     release: &Release,
     progress: impl FnMut(u64, Option<u64>),
 ) -> Result<Vec<u8>, String> {
-    let path = format!("{DOWNLOADS}/v{}/{EXE}", release.name());
+    let path = format!("{DOWNLOADS}/{}/{EXE}", release.tag);
     let (status, exe) = request_with_progress(w!("github.com"), &path, progress)
         .map_err(|err| format!("Could not reach GitHub: {err}"))?;
     match status {
@@ -240,7 +348,7 @@ fn download_with_progress(
     }
 }
 
-/// The folder of `install.ps1`, if this is the copy in it.
+/// The Program Files HorsePower folder, if this is the installed copy.
 fn installed_folder() -> Option<PathBuf> {
     let folder = known_folder(&FOLDERID_ProgramFiles)?.join("HorsePower");
     let own = std::env::current_exe().ok()?.canonicalize().ok()?;
@@ -275,9 +383,16 @@ pub fn undo() {
     }
 }
 
-fn install(release: &Release, progress: &Sender<Progress>, window: &egui::Context) -> Result<(), String> {
+fn install(
+    release: &Release,
+    progress: &Sender<Progress>,
+    window: &egui::Context,
+) -> Result<(), String> {
     let folder = installed_folder().ok_or("Only an installed HorsePower can update itself.")?;
-    let _ = progress.send(Progress::Downloading { got: 0, total: None });
+    let _ = progress.send(Progress::Downloading {
+        got: 0,
+        total: None,
+    });
     window.request_repaint();
     let exe = download_with_progress(release, |got, total| {
         let _ = progress.send(Progress::Downloading { got, total });
@@ -286,7 +401,9 @@ fn install(release: &Release, progress: &Sender<Progress>, window: &egui::Contex
     let _ = progress.send(Progress::Verifying);
     window.request_repaint();
     if sha256(&exe)? != release.sha256 {
-        return Err("The download is damaged or not the released file. Nothing was changed.".to_owned());
+        return Err(
+            "The download is damaged or not the released file. Nothing was changed.".to_owned(),
+        );
     }
     let _ = progress.send(Progress::Replacing);
     window.request_repaint();
@@ -307,7 +424,7 @@ fn clean_up() {
 }
 
 enum Order {
-    Check,
+    Check { channel: Channel, chosen: bool },
     Install(Release),
 }
 
@@ -358,7 +475,7 @@ impl Progress {
 
 pub struct Updates {
     orders: Sender<Order>,
-    states: Receiver<(State, Option<Release>)>,
+    states: Receiver<(State, Option<Release>, Channel)>,
     progress: Receiver<Progress>,
     pub state: State,
     pub step: Progress,
@@ -366,26 +483,44 @@ pub struct Updates {
     pub notes: Option<Release>,
     /// Otherwise the user has to download a new version.
     pub can_install: bool,
+    channel: Channel,
+    chosen: bool,
+    pending: Option<Release>,
 }
 
 impl Updates {
-    pub fn new(window: egui::Context, check_now: bool) -> Self {
-        let (orders, queue) = channel();
-        let (sender, states) = channel();
-        let (progress_tx, progress) = channel();
+    pub fn new(window: egui::Context, check_now: bool, channel: Channel, chosen: bool) -> Self {
+        let (orders, queue) = std::sync::mpsc::channel();
+        let (sender, states) = std::sync::mpsc::channel();
+        let (progress_tx, progress) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             clean_up();
+            let mut channel = channel;
+            if !chosen && current_is_prerelease() {
+                channel = Channel::Nightly;
+                let _ = sender.send((State::Unknown, None, channel));
+                window.request_repaint();
+            }
             for order in queue {
+                let fallback = match order {
+                    Order::Check { channel, .. } => channel,
+                    Order::Install(_) => channel,
+                };
                 let result = match order {
-                    Order::Check => check().map(|(newer, latest)| {
-                        (newer.map_or(State::Latest, State::Available), Some(latest))
-                    }),
-                    Order::Install(release) => {
-                        install(&release, &progress_tx, &window).map(|()| (State::Installed, None))
+                    Order::Check { channel, chosen } => {
+                        check(channel, chosen).map(|(newer, latest, channel)| {
+                            (
+                                newer.map_or(State::Latest, State::Available),
+                                Some(latest),
+                                channel,
+                            )
+                        })
                     }
+                    Order::Install(release) => install(&release, &progress_tx, &window)
+                        .map(|()| (State::Installed, None, fallback)),
                 };
                 if sender
-                    .send(result.unwrap_or_else(|error| (State::Failed(error), None)))
+                    .send(result.unwrap_or_else(|error| (State::Failed(error), None, fallback)))
                     .is_err()
                 {
                     break;
@@ -398,9 +533,15 @@ impl Updates {
             states,
             progress,
             state: State::Unknown,
-            step: Progress::Downloading { got: 0, total: None },
+            step: Progress::Downloading {
+                got: 0,
+                total: None,
+            },
             notes: None,
             can_install: installed_folder().is_some(),
+            channel,
+            chosen,
+            pending: None,
         };
         if check_now {
             updates.check();
@@ -413,14 +554,32 @@ impl Updates {
         while let Ok(step) = self.progress.try_recv() {
             self.step = step;
         }
-        let Ok((state, notes)) = self.states.try_recv() else {
+        let Ok((state, notes, channel)) = self.states.try_recv() else {
             return false;
         };
+        self.channel = channel;
+        if state == State::Unknown {
+            return false;
+        }
         self.state = state;
+        if let State::Available(release) = &self.state {
+            self.pending = Some(release.clone());
+        }
         if notes.is_some() {
             self.notes = notes;
         }
         self.state == State::Installed
+    }
+
+    pub fn channel(&self) -> Channel {
+        self.channel
+    }
+
+    pub fn set_channel(&mut self, channel: Channel) {
+        self.channel = channel;
+        self.chosen = true;
+        self.notes = None;
+        self.check();
     }
 
     pub fn available(&self) -> bool {
@@ -428,20 +587,34 @@ impl Updates {
     }
 
     pub fn check(&mut self) {
-        if self.orders.send(Order::Check).is_ok() {
+        if self
+            .orders
+            .send(Order::Check {
+                channel: self.channel,
+                chosen: self.chosen,
+            })
+            .is_ok()
+        {
             self.state = State::Checking;
         }
     }
 
     pub fn install(&mut self) {
-        if let State::Available(release) = &self.state {
-            if self.orders.send(Order::Install(release.clone())).is_ok() {
+        let release = match &self.state {
+            State::Available(release) => Some(release.clone()),
+            State::Failed(_) => self.pending.clone(),
+            _ => None,
+        };
+        if let Some(release) = release {
+            if self.orders.send(Order::Install(release)).is_ok() {
                 self.state = State::Installing;
-                self.step = Progress::Downloading { got: 0, total: None };
+                self.step = Progress::Downloading {
+                    got: 0,
+                    total: None,
+                };
             }
         }
     }
-
 }
 
 #[cfg(test)]
@@ -457,6 +630,7 @@ mod tests {
         for bad in ["", "1.2", "1.2.3.4", "1.2.x", "1.2.+3", "1.2.3/..", "1..3"] {
             assert_eq!(version(bad), None, "{bad}");
         }
+        assert_eq!(version("0.1.7-alpha"), Some((0, 1, 7)));
         assert!(version(VERSION).is_some());
     }
 
@@ -477,12 +651,69 @@ mod tests {
         );
         assert_eq!(parse(&with_notes).unwrap().body, "Fixed brightness.");
         assert_ne!(sha256(b"abd").unwrap(), release.sha256);
+        assert!(tag_is_prerelease("v0.1.7-alpha"));
+        assert!(!tag_is_prerelease("v0.1.7"));
+        let stable = Release {
+            version: (0, 1, 6),
+            tag: "v0.1.6".to_owned(),
+            sha256: [0; 32],
+            body: String::new(),
+            published: String::new(),
+        };
+        let nightly = Release {
+            version: (0, 1, 7),
+            tag: "v0.1.7-alpha".to_owned(),
+            sha256: [1; 32],
+            body: String::new(),
+            published: String::new(),
+        };
+        let releases = [(stable.clone(), false), (nightly.clone(), true)];
+        assert_eq!(
+            pick(&releases, Channel::Stable).unwrap().version,
+            (0, 1, 6)
+        );
+        assert_eq!(
+            pick(&releases, Channel::Nightly)
+                .unwrap()
+                .version,
+            (0, 1, 7)
+        );
         // Without a usable hash there is nothing to install.
         assert_eq!(parse(&json("v1.2.3", EXE, "")), None);
         assert_eq!(parse(&json("v1.2.3", EXE, "sha256:12")), None);
         assert_eq!(parse(&json("v1.2.3", "other.exe", &digest)), None);
         assert_eq!(parse(&json("v1/2", EXE, &digest)), None);
         assert_eq!(parse("not json"), None);
+        let draft = format!(
+            r#"{{"draft":true,"tag_name":"v9.9.9","assets":[{{"name":"{EXE}","digest":"{digest}"}}]}}"#
+        );
+        assert_eq!(parse(&draft), None);
+        let dated = format!(
+            r#"{{"tag_name":"v1.2.3","published_at":"2026-12-30T08:00:00Z","prerelease":true,"assets":[{{"name":"{EXE}","digest":"{digest}"}}]}}"#
+        );
+        let parsed = parse_object(&JsonObject::Parse(&HSTRING::from(dated)).unwrap()).unwrap();
+        assert!(parsed.1);
+        assert_eq!(parsed.0.published, "2026-12-30");
+        let list = format!(
+            r#"[{{"tag_name":"v0.1.6","assets":[{{"name":"{EXE}","digest":"{digest}"}}]}},{{"tag_name":"v0.1.7-alpha","prerelease":true,"assets":[{{"name":"{EXE}","digest":"{digest}"}}]}}]"#
+        );
+        let releases = parse_list(&list).unwrap();
+        assert_eq!(pick(&releases, Channel::Stable).unwrap().version, (0, 1, 6));
+        assert_eq!(pick(&releases, Channel::Nightly).unwrap().version, (0, 1, 7));
+        assert_eq!(
+            Progress::Downloading {
+                got: 50,
+                total: Some(100)
+            }
+            .fraction(),
+            Some(0.5)
+        );
+        assert!(Progress::Downloading {
+            got: 1,
+            total: None
+        }
+        .fraction()
+        .is_none());
     }
 
     #[test]
@@ -506,7 +737,11 @@ mod tests {
     #[test]
     #[ignore = "uses the network"]
     fn downloads_the_latest_release() {
-        let json = get(w!("api.github.com"), LATEST).unwrap();
+        let json = get(
+            w!("api.github.com"),
+            "/repos/cedarRed123/horsepower/releases/latest",
+        )
+        .unwrap();
         let mut release = parse(&String::from_utf8(json).unwrap()).unwrap();
         assert!(!release.body.is_empty());
         assert!(download(&release).unwrap().starts_with(b"MZ"));

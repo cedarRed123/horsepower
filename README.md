@@ -2,7 +2,7 @@
 
 # HorsePower
 
-A small app written in Rust that replaces the myHP settings I use on an **HP Spectre x360 16-aa0xxx**. On Windows it talks to the HP BIOS and to Windows directly, so the myHP window does not need to be open. A first Linux build is also published.
+A small app written in Rust that replaces the myHP settings I use on an **HP Spectre x360 2-n-1 Laptop 16-aa0097nr**. On Windows it talks to the HP BIOS and to Windows directly, so the myHP window does not need to be open. A first Linux build is also published.
 
 > **Warning:** HorsePower **writes BIOS settings**. The Windows app has only been tested on one laptop. The Linux build has been compiled and started in a virtual machine, and has not been run on a real HP PC. Other models may behave differently or not work at all. Use it at your own risk.
 
@@ -12,9 +12,11 @@ This is an unofficial personal project. It is not affiliated with, or endorsed b
 
 The first time you open HorsePower, it checks which of these features work on this PC: HP thermal profiles, battery details and health, the two BIOS switches, Windows power mode and plans, speakers, microphone, DTS presets, noise reduction, Speaker Swap, screen brightness, HDR and touchpad edge swipes. The check only reads; it changes no settings, so it cannot prove that every change will work.
 
-- If everything passes, HorsePower opens and does not check again.
+- If everything passes, HorsePower opens and does not check again for this version.
 - If the HP thermal profiles or the Windows power mode fail, you see a warning with the errors and cannot go further. The check runs again the next time you open it.
-- If only other features fail, the warning lists them and you can continue without them. HorsePower then does not check again. If you close it instead, the check runs again next time.
+- If only other features fail, the warning lists them and you can continue without them. HorsePower then does not check again for this version. If you close it instead, the check runs again next time.
+
+After a version upgrade, HorsePower runs the check again: the saved result is tied to the version that passed (`CompatibleVersion`). It also runs again if the BIOS version changed. Settings also has "Check this PC again", which runs the check the next time the window opens.
 
 Until you are past the check, the background process ends at once: no tray icon and no automatic profiles. With the lid closed, or the built-in speakers or microphone disabled, some features can be reported as missing. External monitors and HP's own apps are optional and not checked. The result is kept for your account under `HKLM\SOFTWARE\HorsePower\Options`, also after an uninstall. The command-line tool does not use this check.
 
@@ -43,7 +45,7 @@ Battery, plugged-in and app profiles switch by themselves. Those switches can wr
 With the installed app this also works while the window is closed: the same exe, run as `horsepower.exe --background`, starts when you sign in and shows only a tray icon. Click the icon to open the window; right-click it for Exit, which ends HorsePower until you open it or sign in again. The window is a separate process, so closing it to the tray frees its memory. While no saved profile is automatic it only re-reads the profile list every few seconds; otherwise it checks the focused app and power source every second. It switches only while no HorsePower window is open. Opening the window hands over to it: an app profile is put back, and applies again when you return to the app. Closing the window hands back. Without the install, close to tray starts the same tray icon, but nothing starts at sign-in.
 
 - At sign-in, and whenever the window or tray process starts switching, HorsePower reads whether the PC is on battery or plugged in and applies that power source's profile if one is saved. Later plug and unplug events still switch as before.
-- It shows no errors. A change that fails is not retried until the next switch.
+- If a background profile switch fails, HorsePower keeps the error (`LastSwitchError`) and the window shows it the next time it opens. Dismiss clears that notice. A change that fails is not retried until the next switch.
 - Another program that also changes the power plan when the charger is connected or removed can override the profile. Each plan keeps its own screen brightness, so the brightness changes with it.
 - If it is ended while an app profile is applied (sign-out, shutdown, reinstall or uninstall), that profile's settings stay.
 
@@ -75,19 +77,23 @@ Only an administrator can start HP's services, so on Manual an HP app that is op
 
 ## Linux
 
-HorsePower on Linux talks to the kernel and the desktop, not to myHP. It uses ACPI `platform_profile` for HP thermal profiles, `hp-bioscfg` only when that firmware interface actually lists Fan Always On or Adaptive Battery Extender, sysfs for battery and backlight, and PipeWire or PulseAudio for volume. Windows HP software tools, myHP, DTS, Realtek RPC, and the Windows debloater are not included. If a path is missing, that control stays hidden or reports unavailable. Writes are read back; a failed readback is an error. If a sysfs write needs permission, HorsePower asks once through `pkexec` instead of running the whole window as root.
+HorsePower on Linux talks to the kernel and the desktop, not to myHP. It uses ACPI `platform_profile` for HP thermal profiles, `hp-bioscfg` only when that firmware interface actually lists Fan Always On or Adaptive Battery Extender, sysfs for battery and backlight, and PipeWire or PulseAudio for volume. Windows HP software tools, myHP, DTS, Realtek RPC, and the Windows debloater are not included. If a path is missing, that control stays hidden or reports unavailable. Writes are read back; a failed readback is an error. If a sysfs write needs permission, HorsePower asks once through `pkexec`. Packaged installs use the helper `/usr/lib/horsepower/horsepower-write`, which only writes the HP profile, BIOS, and backlight paths. The window itself does not run as root.
 
 This Linux build is early. It was built and started in a QEMU virtual machine. It has not been run on a native HP laptop, so HP profile and BIOS writes are unproven on real hardware. The VM has no HP firmware, so those controls correctly stay unavailable there.
 
-The window needs the X11 runtime libraries `libx11-6` and `libxkbcommon-x11-0`, plus `pkexec` for writes that the desktop does not already allow.
+The window needs X11 libraries and `pkexec`. On CachyOS / Arch that is `libx11`, `libxkbcommon-x11`, and `polkit`. If `power-profiles-daemon` is running, HorsePower asks it to change the profile instead of writing sysfs behind its back. `cachy-check.sh`, in the repo and in the tarball, prints the HP firmware paths and changes no settings. The deb, rpm and pacman packages do not install that script.
 
 Release files:
 
-- `horsepower-linux-amd64.tar.gz`: `horsepower`, `hp-control`, icon and desktop file
+- `horsepower-linux-amd64.tar.gz`: `horsepower`, `hp-control`, icon, desktop file, helper and Cachy check script
 - `horsepower_amd64.deb`: Debian, Ubuntu and other apt systems
 - `horsepower-linux.x86_64.rpm`: Fedora, openSUSE and other rpm systems
+- `horsepower-linux.pkg.tar.zst`: CachyOS, Arch and other pacman systems
 
 ```bash
+# CachyOS / Arch
+sudo pacman -U ./horsepower-linux.pkg.tar.zst
+
 # Debian / Ubuntu
 sudo apt-get install -y ./horsepower_amd64.deb
 
@@ -96,13 +102,17 @@ sudo dnf install -y ./horsepower-linux.x86_64.rpm
 
 # Tarball
 tar -xzf horsepower-linux-amd64.tar.gz
-sudo install -m 755 horsepower hp-control /usr/local/bin/
+sudo install -m 755 horsepower-linux-amd64/horsepower horsepower-linux-amd64/hp-control /usr/local/bin/
+sudo install -d /usr/lib/horsepower /usr/share/polkit-1/actions
+sudo install -m 755 horsepower-linux-amd64/horsepower-write /usr/lib/horsepower/horsepower-write
+sudo install -m 644 horsepower-linux-amd64/org.horsepower.write.policy /usr/share/polkit-1/actions/org.horsepower.write.policy
+./horsepower-linux-amd64/cachy-check.sh
 ```
 
-From source:
+From source on CachyOS / Arch:
 
 ```bash
-sudo apt-get install -y libx11-6 libxkbcommon-x11-0 pkexec
+sudo pacman -S --needed libx11 libxkbcommon-x11 polkit
 cargo build --release
 ./target/release/hp-control status
 ./target/release/horsepower
@@ -127,17 +137,9 @@ cargo build --release --config "target.x86_64-pc-windows-msvc.rustflags=['-C','t
 
 ## Install
 
-Build the app, or download `horsepower.exe` and `install.ps1` from the [latest release](https://github.com/cedarRed123/horsepower/releases/latest) into the same folder. The exe is not signed, so Windows can warn about it.
+Download `HorsePowerSetup.exe` from the [releases page](https://github.com/cedarRed123/horsepower/releases) and run it. Windows will ask for administrator once. The setup is not signed, so Windows can warn about it. Early builds are published as pre-releases, which GitHub's Latest link skips.
 
-In an **administrator** PowerShell, signed in as the account that will use the app, from that folder, pass in the hash printed after the build or shown in the release:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Hash <hash>
-```
-
-Do not compute the hash in the administrator window: that would only compare the file with itself. The script runs in Windows PowerShell, not PowerShell 7.
-
-The script copies the app to `C:\Program Files\HorsePower`, registers two scheduled tasks that run with highest privileges (`HorsePower` opens the window; `HorsePower Background` runs at your sign-in and is also started right away, but does nothing until the [compatibility check](#compatibility-check) is done), and adds a Start menu shortcut that starts the first. The result, including any error, is printed to the console; no log file is written.
+The installer copies the app to `C:\Program Files\HorsePower`, registers two scheduled tasks that run with highest privileges (`HorsePower` opens the window; `HorsePower Background` runs at your sign-in and is also started right away, but does nothing until the [compatibility check](#compatibility-check) is done), and adds a Start menu shortcut that starts the first. Uninstall from Windows Settings, Apps.
 
 Rebuilding does not update the installed copy; run the install again. That administrator step is the only prompt: there is deliberately no task that updates the app from the build folder.
 
@@ -145,11 +147,11 @@ Once installed, open HorsePower from its Start menu entry and nothing in normal 
 
 ### Updates
 
-When the window opens, HorsePower asks GitHub whether there is a newer release. If there is, the start page shows an "Update available" button and a badge on Settings. "What's new" there shows the release notes in a card in the window. "Update now" opens a HorsePower Setup window with the app icon, a progress bar and the current step: download, hash check, replace, restart. The bar follows the real download size. Nothing is installed without that click, and "Check for updates" turns the question off. GitHub sees your IP address and the name "HorsePower", as with any visit; nothing else is sent.
+When the window opens, HorsePower asks GitHub whether there is a newer release. If there is, the start page shows an "Update available" button and a badge on Settings. "What's new" opens a centered popup with the release notes. "Update now" opens a HorsePower Setup window with the app icon, a progress bar and the current step: download, hash check, replace, restart. The bar follows the real download size. Nothing is installed without that click, and "Check for updates" turns the question off. Settings also has an update channel: **Stable** offers full GitHub releases, and **Pre / nightly** also offers alpha, beta, and other pre-releases. If this copy itself is a GitHub pre-release and you have not picked a channel, HorsePower switches to Pre / nightly. GitHub sees your IP address and the name "HorsePower", as with any visit; nothing else is sent.
 
 The download comes from this repository's releases over HTTPS, must be a newer version and must have the SHA-256 that GitHub lists for it. That protects against a damaged or swapped file, not against someone who can publish releases in this repository: as with a manual download, you trust that account. The exe is not signed.
 
-Only the copy in Program Files replaces itself; if you run HorsePower without installing it, the button opens the download page. An update does not run `install.ps1`, so a change to the scheduled tasks or shortcut needs a new install; the release notes will say so. Versions before 0.1.2 cannot update themselves.
+Only the copy in Program Files replaces itself; if you run HorsePower without installing it, the button opens the download page. An update replaces the installed exe. A change to the scheduled tasks or shortcut needs a new `HorsePowerSetup.exe` install; the release notes will say so. Versions before 0.1.2 cannot update themselves.
 
 ### Security trade-off
 
@@ -164,17 +166,11 @@ What limits the risk:
 - Both programs first reset `SystemRoot`, `ProgramFiles` and the other Windows folder variables from what Windows reports, because your own environment settings could otherwise redirect where an elevated process loads COM components from.
 - HP's test programs and the memory test run with administrator rights when you click them, with no prompt. Each is started only if the file really is under Program Files (x86) or System32, with no arguments, in its own folder, and with an environment built from scratch, so your `PATH` entries and variables such as a .NET profiler do not reach it.
 
-**Not defended against:** an account that is already compromised when you build or install. A program running as you can change the source, the install script, the built exe or the printed hash before you use it.
+**Not defended against:** an account that is already compromised when you build or install. A program running as you can change the source, the installer, the built exe or the printed hash before you use it.
 
 ## Uninstall
 
-In an administrator PowerShell:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
-```
-
-This stops the app, puts back HP software changes HorsePower remembers, and removes both tasks, the shortcut and the installed exe. Saved profiles and options stay in the registry under `HKLM\SOFTWARE\HorsePower`.
+Use Windows Settings, Apps, HorsePower, Uninstall. That stops the app, puts back HP software changes HorsePower remembers, and removes both tasks, the shortcut and the installed files. Saved profiles and options stay in the registry under `HKLM\SOFTWARE\HorsePower`. The last HP thermal profile stays as it was; uninstall does not change BIOS settings.
 
 Earlier builds saved profiles under `HKCU\Software\HorsePower`, where any of your programs could write them. Those are ignored, not imported: save them again in the Profiles tab.
 

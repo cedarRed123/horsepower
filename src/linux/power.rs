@@ -25,17 +25,34 @@ fn kind(dir: &Path) -> String {
     sysfs::read_ok(dir.join("type")).unwrap_or_default()
 }
 
+fn ac_supply(kind: &str) -> bool {
+    matches!(
+        kind.to_ascii_lowercase().as_str(),
+        "mains" | "usb" | "usb_c" | "usb_pd" | "usb_dcp" | "usb_cdp" | "wireless"
+    )
+}
+
 pub fn on_ac() -> Option<bool> {
-    let mut saw_mains = false;
+    let mut saw_ac = false;
     for dir in supplies() {
-        if kind(&dir).eq_ignore_ascii_case("Mains") {
-            saw_mains = true;
+        if ac_supply(&kind(&dir)) {
+            saw_ac = true;
             if sysfs::read_ok(dir.join("online")).as_deref() == Some("1") {
                 return Some(true);
             }
         }
     }
-    saw_mains.then_some(false)
+    if saw_ac {
+        if let Some(battery) = battery() {
+            if matches!(
+                battery.status.as_deref(),
+                Some("Charging" | "Full" | "Not charging")
+            ) {
+                return Some(true);
+            }
+        }
+    }
+    saw_ac.then_some(false)
 }
 
 fn number(dir: &Path, name: &str) -> Option<i64> {
@@ -77,4 +94,17 @@ pub fn battery() -> Option<Battery> {
         model: sysfs::read_ok(dir.join("model_name")),
         serial: sysfs::read_ok(dir.join("serial_number")),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ac_supply;
+
+    #[test]
+    fn treats_usb_and_mains_as_ac() {
+        assert!(ac_supply("Mains"));
+        assert!(ac_supply("usb_pd"));
+        assert!(ac_supply("USB_C"));
+        assert!(!ac_supply("Battery"));
+    }
 }

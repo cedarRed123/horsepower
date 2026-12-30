@@ -104,7 +104,9 @@ pub fn set(label: &str, on: bool) -> Result<Switch, String> {
         .find(|item| item.label == switch.label)
         .ok_or_else(|| format!("Could not read '{label}' back."))?;
     if after.on != on {
-        return Err(format!("Wrote '{label}', but the firmware did not keep it."));
+        return Err(format!(
+            "Wrote '{label}', but the firmware did not keep it."
+        ));
     }
     Ok(after)
 }

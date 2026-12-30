@@ -1,0 +1,2 @@
+# Let the signed-in user change laptop brightness without pkexec on every slider tick.
+ACTION=="add", SUBSYSTEM=="backlight", RUN+="/bin/chgrp video /sys/class/backlight/%k/brightness", RUN+="/bin/chmod g+w /sys/class/backlight/%k/brightness"

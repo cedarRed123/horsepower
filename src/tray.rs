@@ -8,7 +8,8 @@ use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, ChangeWindowMessageFilterEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
@@ -30,6 +31,7 @@ const RESOURCE: usize = 1;
 /// From the window of this exe, after an update. Ordinary programs cannot send it.
 const REPLACED: u32 = WM_APP + 2;
 const RETRY: usize = 1;
+const TIP: usize = 2;
 const OPEN: usize = 1;
 const EXIT: usize = 2;
 
@@ -57,17 +59,30 @@ fn icon() -> Result<HICON> {
 }
 
 /// Tries again every two seconds while there is no taskbar yet, as at sign-in.
+fn tip() -> String {
+    match crate::options::switch_error() {
+        Some(error) => format!("HorsePower: {error}"),
+        None => "HorsePower".to_owned(),
+    }
+}
+
+fn fill_tip(data: &mut NOTIFYICONDATAW) {
+    data.szTip = [0; 128];
+    for (to, from) in data.szTip.iter_mut().zip(tip().encode_utf16().take(127)) {
+        *to = from;
+    }
+}
+
 fn add(window: HWND) {
     let mut data = data(window);
     data.uFlags = NIF_MESSAGE | NIF_TIP | NIF_ICON;
     data.uCallbackMessage = CLICKED;
     data.hIcon = icon().unwrap_or_default();
-    for (to, from) in data.szTip.iter_mut().zip("HorsePower".encode_utf16()) {
-        *to = from;
-    }
+    fill_tip(&mut data);
     unsafe {
         if Shell_NotifyIconW(NIM_ADD, &data).as_bool() {
             let _ = KillTimer(Some(window), RETRY);
+            SetTimer(Some(window), TIP, 3000, None);
         } else {
             SetTimer(Some(window), RETRY, 2000, None);
         }
@@ -121,7 +136,15 @@ unsafe extern "system" fn handle(
             },
             _ => {}
         },
-        WM_TIMER => add(window),
+        WM_TIMER if first.0 == RETRY => add(window),
+        WM_TIMER => {
+            let mut data = data(window);
+            data.uFlags = NIF_TIP;
+            fill_tip(&mut data);
+            unsafe {
+                let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
+            }
+        }
         WM_CLOSE => exit(window),
         // Unlike `exit`, leaves the window alone, which waits for this.
         REPLACED => unsafe {

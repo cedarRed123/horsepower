@@ -357,6 +357,12 @@ mod tests {
     }
 
     #[test]
+    fn maps_power_source_to_when() {
+        assert_eq!(When::power(true), When::PluggedIn);
+        assert_eq!(When::power(false), When::OnBattery);
+    }
+
+    #[test]
     fn rejects_tampered_lines() {
         for line in [
             "mode=9",

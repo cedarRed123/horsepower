@@ -2,7 +2,7 @@
 
 Audit of the HorsePower tree on 2026-12-29, covering every source file, script, and the README. Ticket #30. No release was made.
 
-Supported in practice: HP Spectre x360 16-aa0xxx, Windows 11. Other models fail closed on missing HP WMI/BIOS features after the compatibility check. There is no OEM allowlist; support is feature detection.
+Supported in practice: HP Spectre x360 2-n-1 Laptop 16-aa0097nr, Windows 11. Other models fail closed on missing HP WMI/BIOS features after the compatibility check. There is no OEM allowlist; support is feature detection.
 
 ## Method
 

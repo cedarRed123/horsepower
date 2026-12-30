@@ -1,5 +1,5 @@
 //! What a taskbar pin of the window starts. Without this it would be the exe, which
-//! asks for administrator rights every time; the task that `install.ps1` registers
+//! asks for administrator rights every time; the task that HorsePowerSetup.exe registers
 //! does not.
 
 use windows::core::Result;

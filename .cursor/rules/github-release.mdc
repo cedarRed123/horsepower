@@ -1,0 +1,42 @@
+---
+description: HorsePower GitHub release, version bump, assets, and pre-release tagging
+alwaysApply: true
+---
+
+# HorsePower GitHub releases
+
+Repo: `cedarRed123/horsepower`. When finished HorsePower work is verified, publish a GitHub release. Do not leave `dist/` as the only copy.
+
+## Version and tag
+
+- Bump `Cargo.toml`, `windows/horsepower.iss`, and any other version strings together.
+- Tag `v` plus that version, for example `v0.1.7`.
+- Release title: `HorsePower X.Y.Z`.
+
+## Pre-release vs release
+
+HorsePower is still early:
+- Windows has been tested on one HP Spectre.
+- Linux has been built and started in a QEMU VM, not on a native HP laptop.
+
+Until Noah says otherwise, publish HorsePower as a **GitHub pre-release** (`--prerelease`). Say in the notes what was tested and what was not. Do not call Linux production-ready.
+
+Make a full Latest release only when Noah asks for a real release.
+
+## Assets
+
+Attach at least:
+- `HorsePowerSetup.exe`
+- `horsepower.exe`
+- `hp-control.exe`
+- `horsepower-linux-amd64.tar.gz`
+- `horsepower_amd64.deb`
+- `horsepower-linux.x86_64.rpm`
+- `horsepower-linux.pkg.tar.zst`
+- `THIRD-PARTY-LICENSES.txt`
+
+Build the Windows exe without embedding the user name. Include SHA-256 hashes in the notes if practical.
+
+## Updater
+
+`src/update.rs` lists GitHub releases and picks by the Stable / Pre-nightly channel, so pre-releases can still be offered. README and the in-app download page must point at `/releases`, not `/releases/latest`, because Latest skips pre-releases. After publishing, confirm with `gh release view` that the tag, pre-release flag, and assets are correct.

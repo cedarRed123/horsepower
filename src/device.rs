@@ -116,6 +116,15 @@ fn hp_bios_preferences() -> Vec<(String, String)> {
     settings
 }
 
+/// The firmware version Windows reports, if WMI answers.
+pub fn bios_version() -> Option<String> {
+    if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
+        return None;
+    }
+    let services = wmi::connect(r"root\cimv2").ok()?;
+    field(rows(&services, "Win32_BIOS").first()?, "SMBIOSBIOSVersion")
+}
+
 /// Slow (a second or two), so call it off the window's thread.
 pub fn read() -> Vec<Section> {
     if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {

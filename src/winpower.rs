@@ -121,5 +121,11 @@ fn stored() -> Result<Vec<u128>> {
 }
 
 pub fn set(plan: u128) -> Result<()> {
+    if !stored()?.contains(&plan) {
+        return Err(windows::core::Error::new(
+            windows::Win32::Foundation::E_FAIL,
+            "That power plan is not stored on this PC.",
+        ));
+    }
     unsafe { PowerSetActiveScheme(None, Some(&GUID::from_u128(plan))).ok() }
 }
