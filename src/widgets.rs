@@ -2,12 +2,16 @@
 //! left and its control on the right, like in myHP.
 
 use std::ops::RangeInclusive;
+#[cfg(windows)]
 use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{self, Align, Color32, FontId, Layout, RichText, Sense, Stroke};
-use egui::{FontData, FontDefinitions, FontFamily, Role, WidgetInfo};
+#[cfg(windows)]
+use egui::{FontData, FontFamily};
+use egui::{FontDefinitions, Role, WidgetInfo};
 
+#[cfg(windows)]
 use crate::environment::windows_folder;
 
 // The icon's rust-and-sand palette, adjusted for a dark window.
@@ -56,18 +60,23 @@ const TEXT: f32 = 15.0;
 /// Windows' own fonts. A missing one leaves egui's in place.
 fn fonts() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
-    let folder = windows_folder().map(|windows| windows.join("Fonts"));
-    let mut place = 0;
-    for name in ["segoeui.ttf", "segmdl2.ttf"] {
-        let file = folder
-            .as_ref()
-            .and_then(|f| std::fs::read(f.join(name)).ok());
-        let Some(file) = file else { continue };
-        let data = Arc::new(FontData::from_owned(file));
-        fonts.font_data.insert(name.to_owned(), data);
-        let family = fonts.families.entry(FontFamily::Proportional).or_default();
-        family.insert(place, name.to_owned());
-        place += 1;
+    #[cfg(not(windows))]
+    let _ = &mut fonts;
+    #[cfg(windows)]
+    {
+        let folder = windows_folder().map(|windows| windows.join("Fonts"));
+        let mut place = 0;
+        for name in ["segoeui.ttf", "segmdl2.ttf"] {
+            let file = folder
+                .as_ref()
+                .and_then(|f| std::fs::read(f.join(name)).ok());
+            let Some(file) = file else { continue };
+            let data = Arc::new(FontData::from_owned(file));
+            fonts.font_data.insert(name.to_owned(), data);
+            let family = fonts.families.entry(FontFamily::Proportional).or_default();
+            family.insert(place, name.to_owned());
+            place += 1;
+        }
     }
     fonts
 }

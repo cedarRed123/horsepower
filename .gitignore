@@ -1,4 +1,5 @@
 /target/
+/dist/
 /verify.txt
 /install.txt
 *.log

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=HorsePower
+Comment=HP performance profiles and laptop controls
+Exec=horsepower
+Icon=horsepower
+Terminal=false
+Categories=Settings;HardwareSettings;
+StartupNotify=true

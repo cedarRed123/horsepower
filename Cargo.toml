@@ -1,6 +1,6 @@
 [package]
 name = "hp-control"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -47,15 +47,17 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-
-[dependencies]
 # No web links, clipboard, saved state or wgpu: this process runs elevated.
 eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts"] }
 
+[dependencies]
 # Only for its trait: eframe hands out its window with it.
 raw-window-handle = "0.6"
 
-[build-dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+
+[target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 
 # The app has no tests, and its test binary would demand administrator.

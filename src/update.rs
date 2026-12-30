@@ -16,8 +16,8 @@ use windows::Data::Json::JsonObject;
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
     WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, INTERNET_DEFAULT_HTTPS_PORT,
-    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER,
-    WINHTTP_QUERY_STATUS_CODE,
+    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_CONTENT_LENGTH,
+    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
 };
 use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
 use windows::Win32::UI::Shell::FOLDERID_ProgramFiles;
@@ -133,6 +133,14 @@ fn get(host: PCWSTR, path: &str) -> Result<Vec<u8>, String> {
 }
 
 fn request(host: PCWSTR, path: &str) -> windows::core::Result<(u32, Vec<u8>)> {
+    request_with_progress(host, path, |_, _| {})
+}
+
+fn request_with_progress(
+    host: PCWSTR,
+    path: &str,
+    mut progress: impl FnMut(u64, Option<u64>),
+) -> windows::core::Result<(u32, Vec<u8>)> {
     let none = PCWSTR::null();
     unsafe {
         // GitHub wants a name. Nothing about the PC or the user is sent.
@@ -160,8 +168,27 @@ fn request(host: PCWSTR, path: &str) -> windows::core::Result<(u32, Vec<u8>)> {
             &mut size,
             std::ptr::null_mut(),
         )?;
+        let mut total = None;
+        let mut length_text = [0u16; 32];
+        let mut length_size = (length_text.len() * 2) as u32;
+        if WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_CONTENT_LENGTH,
+            none,
+            Some(length_text.as_mut_ptr().cast()),
+            &mut length_size,
+            std::ptr::null_mut(),
+        )
+        .is_ok()
+        {
+            let text = String::from_utf16_lossy(
+                &length_text[..(length_size as usize / 2).saturating_sub(1)],
+            );
+            total = text.trim_end_matches('\0').parse().ok();
+        }
         let mut body = Vec::new();
         let mut buffer = vec![0u8; 64 << 10];
+        progress(0, total);
         while body.len() <= LARGEST {
             let mut read = 0;
             let length = buffer.len() as u32;
@@ -170,6 +197,7 @@ fn request(host: PCWSTR, path: &str) -> windows::core::Result<(u32, Vec<u8>)> {
                 break;
             }
             body.extend_from_slice(&buffer[..read as usize]);
+            progress(body.len() as u64, total);
         }
         Ok((status, body))
     }
@@ -190,12 +218,25 @@ fn check() -> Result<(Option<Release>, Release), String> {
 }
 
 fn download(release: &Release) -> Result<Vec<u8>, String> {
-    let path = format!("{DOWNLOADS}/v{}/{EXE}", release.name());
-    let exe = get(w!("github.com"), &path)?;
+    let exe = download_with_progress(release, |_, _| {})?;
     if sha256(&exe)? == release.sha256 {
         Ok(exe)
     } else {
         Err("The download is damaged or not the released file. Nothing was changed.".to_owned())
+    }
+}
+
+fn download_with_progress(
+    release: &Release,
+    progress: impl FnMut(u64, Option<u64>),
+) -> Result<Vec<u8>, String> {
+    let path = format!("{DOWNLOADS}/v{}/{EXE}", release.name());
+    let (status, exe) = request_with_progress(w!("github.com"), &path, progress)
+        .map_err(|err| format!("Could not reach GitHub: {err}"))?;
+    match status {
+        200 if exe.len() <= LARGEST => Ok(exe),
+        200 => Err("The download is too large.".to_owned()),
+        _ => Err(format!("GitHub answered with error {status}.")),
     }
 }
 
@@ -234,9 +275,21 @@ pub fn undo() {
     }
 }
 
-fn install(release: &Release) -> Result<(), String> {
+fn install(release: &Release, progress: &Sender<Progress>, window: &egui::Context) -> Result<(), String> {
     let folder = installed_folder().ok_or("Only an installed HorsePower can update itself.")?;
-    let exe = download(release)?;
+    let _ = progress.send(Progress::Downloading { got: 0, total: None });
+    window.request_repaint();
+    let exe = download_with_progress(release, |got, total| {
+        let _ = progress.send(Progress::Downloading { got, total });
+        window.request_repaint();
+    })?;
+    let _ = progress.send(Progress::Verifying);
+    window.request_repaint();
+    if sha256(&exe)? != release.sha256 {
+        return Err("The download is damaged or not the released file. Nothing was changed.".to_owned());
+    }
+    let _ = progress.send(Progress::Replacing);
+    window.request_repaint();
     swap(&folder, &exe).map_err(|err| format!("Could not replace HorsePower: {err}"))
 }
 
@@ -270,10 +323,45 @@ pub enum State {
     Failed(String),
 }
 
+/// Real update steps. Download progress is bytes, not a timed animation.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Progress {
+    Downloading { got: u64, total: Option<u64> },
+    Verifying,
+    Replacing,
+}
+
+impl Progress {
+    pub fn fraction(&self) -> Option<f32> {
+        match self {
+            Self::Downloading {
+                got,
+                total: Some(total),
+            } if *total > 0 => Some((*got as f32 / *total as f32).clamp(0.0, 1.0)),
+            Self::Verifying => Some(1.0),
+            Self::Replacing => Some(1.0),
+            _ => None,
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Self::Downloading { got, total } => match total {
+                Some(total) => format!("Downloading HorsePower ({got} of {total} bytes)"),
+                None => format!("Downloading HorsePower ({got} bytes)"),
+            },
+            Self::Verifying => "Checking the download hash".to_owned(),
+            Self::Replacing => "Replacing the installed HorsePower".to_owned(),
+        }
+    }
+}
+
 pub struct Updates {
     orders: Sender<Order>,
     states: Receiver<(State, Option<Release>)>,
+    progress: Receiver<Progress>,
     pub state: State,
+    pub step: Progress,
     /// Notes of the latest release, once GitHub has answered.
     pub notes: Option<Release>,
     /// Otherwise the user has to download a new version.
@@ -284,6 +372,7 @@ impl Updates {
     pub fn new(window: egui::Context, check_now: bool) -> Self {
         let (orders, queue) = channel();
         let (sender, states) = channel();
+        let (progress_tx, progress) = channel();
         std::thread::spawn(move || {
             clean_up();
             for order in queue {
@@ -292,7 +381,7 @@ impl Updates {
                         (newer.map_or(State::Latest, State::Available), Some(latest))
                     }),
                     Order::Install(release) => {
-                        install(&release).map(|()| (State::Installed, None))
+                        install(&release, &progress_tx, &window).map(|()| (State::Installed, None))
                     }
                 };
                 if sender
@@ -307,7 +396,9 @@ impl Updates {
         let mut updates = Self {
             orders,
             states,
+            progress,
             state: State::Unknown,
+            step: Progress::Downloading { got: 0, total: None },
             notes: None,
             can_install: installed_folder().is_some(),
         };
@@ -319,6 +410,9 @@ impl Updates {
 
     /// `true` once, when the new version is in place.
     pub fn receive(&mut self) -> bool {
+        while let Ok(step) = self.progress.try_recv() {
+            self.step = step;
+        }
         let Ok((state, notes)) = self.states.try_recv() else {
             return false;
         };
@@ -343,9 +437,11 @@ impl Updates {
         if let State::Available(release) = &self.state {
             if self.orders.send(Order::Install(release.clone())).is_ok() {
                 self.state = State::Installing;
+                self.step = Progress::Downloading { got: 0, total: None };
             }
         }
     }
+
 }
 
 #[cfg(test)]

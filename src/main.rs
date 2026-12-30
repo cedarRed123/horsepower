@@ -40,7 +40,11 @@ mod update;
 #[allow(dead_code)] // for the HP software
 mod widgets;
 
+#[cfg(windows)]
 const USAGE: &str = "Usage: hp-control <open|status|cached-status|list|set PROFILE>";
+#[cfg(not(windows))]
+const USAGE: &str =
+    "Usage: hp-control <status|list|set PROFILE|brightness [PERCENT]|fan on|off|battery-extender on|off>";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Action {
@@ -121,8 +125,11 @@ fn run_platform(action: Action) -> Result<ExitCode, String> {
 }
 
 #[cfg(not(windows))]
+mod linux;
+
+#[cfg(not(windows))]
 fn run_platform(_: Action) -> Result<ExitCode, String> {
-    Err("HP Performance Control requires Windows and myHP".to_owned())
+    unreachable!("Linux uses the raw argument list")
 }
 
 fn main() -> ExitCode {
@@ -136,6 +143,20 @@ fn main() -> ExitCode {
         .skip(1)
         .map(OsString::into_string)
         .collect::<Result<Vec<_>, _>>();
+    #[cfg(not(windows))]
+    {
+        return match args
+            .map_err(|_| "Arguments must be valid Unicode".to_owned())
+            .and_then(|args| linux::cli::run(&args))
+        {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("{err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(windows)]
     match args
         .map_err(|_| "Arguments must be valid Unicode".to_owned())
         .and_then(parse)

@@ -1,0 +1,80 @@
+//! Battery and AC state from the kernel power_supply class.
+
+use std::path::{Path, PathBuf};
+
+use super::sysfs;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Battery {
+    pub name: String,
+    pub percent: Option<u8>,
+    pub status: Option<String>,
+    pub health_percent: Option<u8>,
+    pub cycles: Option<u32>,
+    pub celsius: Option<i32>,
+    pub manufacturer: Option<String>,
+    pub model: Option<String>,
+    pub serial: Option<String>,
+}
+
+fn supplies() -> Vec<PathBuf> {
+    sysfs::list_dirs("/sys/class/power_supply")
+}
+
+fn kind(dir: &Path) -> String {
+    sysfs::read_ok(dir.join("type")).unwrap_or_default()
+}
+
+pub fn on_ac() -> Option<bool> {
+    let mut saw_mains = false;
+    for dir in supplies() {
+        if kind(&dir).eq_ignore_ascii_case("Mains") {
+            saw_mains = true;
+            if sysfs::read_ok(dir.join("online")).as_deref() == Some("1") {
+                return Some(true);
+            }
+        }
+    }
+    saw_mains.then_some(false)
+}
+
+fn number(dir: &Path, name: &str) -> Option<i64> {
+    sysfs::read_ok(dir.join(name))?.parse().ok()
+}
+
+fn health(dir: &Path) -> Option<u8> {
+    let full = number(dir, "energy_full").or_else(|| number(dir, "charge_full"))?;
+    let design = number(dir, "energy_full_design").or_else(|| number(dir, "charge_full_design"))?;
+    if design <= 0 {
+        return None;
+    }
+    Some(((full * 100) / design).clamp(0, 100) as u8)
+}
+
+pub fn battery() -> Option<Battery> {
+    let dir = supplies()
+        .into_iter()
+        .find(|dir| kind(dir).eq_ignore_ascii_case("Battery"))?;
+    let temp = number(&dir, "temp").map(|value| {
+        // power_supply reports tenths of a degree.
+        if value.abs() > 200 {
+            (value / 10) as i32
+        } else {
+            value as i32
+        }
+    });
+    Some(Battery {
+        name: dir
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Battery".to_owned()),
+        percent: number(&dir, "capacity").map(|value| value.clamp(0, 100) as u8),
+        status: sysfs::read_ok(dir.join("status")),
+        health_percent: health(&dir),
+        cycles: number(&dir, "cycle_count").and_then(|value| u32::try_from(value).ok()),
+        celsius: temp.filter(|value| *value > -20 && *value < 120),
+        manufacturer: sysfs::read_ok(dir.join("manufacturer")),
+        model: sysfs::read_ok(dir.join("model_name")),
+        serial: sysfs::read_ok(dir.join("serial_number")),
+    })
+}

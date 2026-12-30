@@ -2,9 +2,9 @@
 
 # HorsePower
 
-A small Windows app written in Rust that replaces the myHP settings I use on an **HP Spectre x360 16-aa0xxx**. It talks to the HP BIOS and to Windows directly, so the myHP window does not need to be open.
+A small app written in Rust that replaces the myHP settings I use on an **HP Spectre x360 16-aa0xxx**. On Windows it talks to the HP BIOS and to Windows directly, so the myHP window does not need to be open. A first Linux build is also published.
 
-> **Warning:** HorsePower runs as administrator and **writes BIOS settings**. It has only been tested on one laptop. Other models may behave differently or not work at all. Use it at your own risk.
+> **Warning:** HorsePower **writes BIOS settings**. The Windows app has only been tested on one laptop. The Linux build has been compiled and started in a virtual machine, and has not been run on a real HP PC. Other models may behave differently or not work at all. Use it at your own risk.
 
 This is an unofficial personal project. It is not affiliated with, or endorsed by, HP Inc. or the Rust Foundation. HP, myHP and Spectre are trademarks of their owners.
 
@@ -73,6 +73,41 @@ Only an administrator can start HP's services, so on Manual an HP app that is op
 - Clock speeds, power limits and fan behavior have not been measured.
 - The sound presets and equalizer were tested on the laptop's speakers, not with headphones.
 
+## Linux
+
+HorsePower on Linux talks to the kernel and the desktop, not to myHP. It uses ACPI `platform_profile` for HP thermal profiles, `hp-bioscfg` only when that firmware interface actually lists Fan Always On or Adaptive Battery Extender, sysfs for battery and backlight, and PipeWire or PulseAudio for volume. Windows HP software tools, myHP, DTS, Realtek RPC, and the Windows debloater are not included. If a path is missing, that control stays hidden or reports unavailable. Writes are read back; a failed readback is an error. If a sysfs write needs permission, HorsePower asks once through `pkexec` instead of running the whole window as root.
+
+This Linux build is early. It was built and started in a QEMU virtual machine. It has not been run on a native HP laptop, so HP profile and BIOS writes are unproven on real hardware. The VM has no HP firmware, so those controls correctly stay unavailable there.
+
+The window needs the X11 runtime libraries `libx11-6` and `libxkbcommon-x11-0`, plus `pkexec` for writes that the desktop does not already allow.
+
+Release files:
+
+- `horsepower-linux-amd64.tar.gz`: `horsepower`, `hp-control`, icon and desktop file
+- `horsepower_amd64.deb`: Debian, Ubuntu and other apt systems
+- `horsepower-linux.x86_64.rpm`: Fedora, openSUSE and other rpm systems
+
+```bash
+# Debian / Ubuntu
+sudo apt-get install -y ./horsepower_amd64.deb
+
+# Fedora
+sudo dnf install -y ./horsepower-linux.x86_64.rpm
+
+# Tarball
+tar -xzf horsepower-linux-amd64.tar.gz
+sudo install -m 755 horsepower hp-control /usr/local/bin/
+```
+
+From source:
+
+```bash
+sudo apt-get install -y libx11-6 libxkbcommon-x11-0 pkexec
+cargo build --release
+./target/release/hp-control status
+./target/release/horsepower
+```
+
 ## Build
 
 You need Windows 11 and Rust with the MSVC toolchain. In an ordinary (not administrator) PowerShell, build and print the hash of the app:
@@ -110,7 +145,7 @@ Once installed, open HorsePower from its Start menu entry and nothing in normal 
 
 ### Updates
 
-When the window opens, HorsePower asks GitHub whether there is a newer release. If there is, the start page shows an "Update available" button and a badge on Settings. "What's new" there shows the release notes in a card in the window. "Update now" downloads it, replaces the installed exe and restarts HorsePower. Nothing is installed without that click, and "Check for updates" turns the question off. GitHub sees your IP address and the name "HorsePower", as with any visit; nothing else is sent.
+When the window opens, HorsePower asks GitHub whether there is a newer release. If there is, the start page shows an "Update available" button and a badge on Settings. "What's new" there shows the release notes in a card in the window. "Update now" opens a HorsePower Setup window with the app icon, a progress bar and the current step: download, hash check, replace, restart. The bar follows the real download size. Nothing is installed without that click, and "Check for updates" turns the question off. GitHub sees your IP address and the name "HorsePower", as with any visit; nothing else is sent.
 
 The download comes from this repository's releases over HTTPS, must be a newer version and must have the SHA-256 that GitHub lists for it. That protects against a damaged or swapped file, not against someone who can publish releases in this repository: as with a manual download, you trust that account. The exe is not signed.
 
