@@ -74,6 +74,10 @@ pub fn set_gestures(on: bool) -> Result<()> {
             0,
             Some(&mut returned),
             None,
-        )
+        )?;
     }
+    if gestures()? != on {
+        return Err(windows::Win32::Foundation::E_FAIL.into());
+    }
+    Ok(())
 }

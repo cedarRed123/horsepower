@@ -32,6 +32,9 @@ function Stop-HorsePower {
 
 if ($Uninstall) {
     Stop-HorsePower
+    if (Test-Path -LiteralPath $exe) {
+        & $exe --restore
+    }
     # An install from before the background task has only the first one.
     Get-ScheduledTask -TaskName $tasks -ErrorAction SilentlyContinue |
         Unregister-ScheduledTask -Confirm:$false

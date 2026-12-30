@@ -317,12 +317,6 @@ fn set(id: &str, setting: Setting, percent: u8) -> Result<(), String> {
             setting
                 .write(handle, value)
                 .map_err(|err| format!("Could not set {}: {err}", setting.label()))?;
-            if setting.read(handle).is_none_or(|read| read.value != value) {
-                return Err(format!(
-                    "The monitor did not confirm its {} setting.",
-                    setting.label()
-                ));
-            }
             Ok(())
         })();
     });
@@ -350,11 +344,20 @@ impl Controls {
         let (sender, updates) = channel();
         std::thread::spawn(move || {
             while let Ok(request) = queued.recv() {
+                let mut request = request;
+                while let Ok(more) = queued.try_recv() {
+                    request = more;
+                }
+                let live = matches!(request, Request::Set(..));
                 let error = match request {
                     Request::Read => None,
                     Request::Set(id, setting, percent) => set(&id, setting, percent).err(),
                 };
-                if sender.send((read(), error)).is_err() {
+                if live {
+                    if sender.send((Vec::new(), error)).is_err() {
+                        break;
+                    }
+                } else if sender.send((read(), error)).is_err() {
                     break;
                 }
                 window.request_repaint();
@@ -375,7 +378,7 @@ impl Controls {
         if !moving_slider {
             while let Ok((monitors, failure)) = self.updates.try_recv() {
                 self.pending -= 1;
-                if self.pending == 0 {
+                if self.pending == 0 && !monitors.is_empty() {
                     self.monitors = monitors;
                 }
                 if failure.is_some() {

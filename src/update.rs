@@ -39,6 +39,8 @@ type Version = (u32, u32, u32);
 pub struct Release {
     version: Version,
     sha256: [u8; 32],
+    /// GitHub's release notes, shown in the window.
+    pub body: String,
 }
 
 impl Release {
@@ -88,9 +90,15 @@ fn parse(json: &str) -> Option<Release> {
         let text = |name: &str| asset.GetNamedString(&HSTRING::from(name)).ok();
         (text("name")? == EXE).then(|| sha256_from(&text("digest")?.to_string()))?
     })?;
+    let body = release
+        .GetNamedString(&HSTRING::from("body"))
+        .ok()
+        .map(|text| text.to_string())
+        .unwrap_or_default();
     Some(Release {
         version: version(tag.to_string().strip_prefix('v')?)?,
         sha256,
+        body,
     })
 }
 
@@ -167,12 +175,18 @@ fn request(host: PCWSTR, path: &str) -> windows::core::Result<(u32, Vec<u8>)> {
     }
 }
 
-/// The latest release, if it is newer than this one.
-fn check() -> Result<Option<Release>, String> {
+/// The latest release, newer than this one or not.
+fn latest() -> Result<Release, String> {
     let json = get(w!("api.github.com"), LATEST)?;
-    let release = parse(&String::from_utf8_lossy(&json))
-        .ok_or("GitHub's answer about the latest release was not understood.")?;
-    Ok((Some(release.version) > version(VERSION)).then_some(release))
+    parse(&String::from_utf8_lossy(&json))
+        .ok_or_else(|| "GitHub's answer about the latest release was not understood.".to_owned())
+}
+
+/// The latest release, if it is newer than this one.
+fn check() -> Result<(Option<Release>, Release), String> {
+    let release = latest()?;
+    let newer = (Some(release.version) > version(VERSION)).then_some(release.clone());
+    Ok((newer, release))
 }
 
 fn download(release: &Release) -> Result<Vec<u8>, String> {
@@ -258,8 +272,10 @@ pub enum State {
 
 pub struct Updates {
     orders: Sender<Order>,
-    states: Receiver<State>,
+    states: Receiver<(State, Option<Release>)>,
     pub state: State,
+    /// Notes of the latest release, once GitHub has answered.
+    pub notes: Option<Release>,
     /// Otherwise the user has to download a new version.
     pub can_install: bool,
 }
@@ -272,12 +288,17 @@ impl Updates {
             clean_up();
             for order in queue {
                 let result = match order {
-                    Order::Check => {
-                        check().map(|release| release.map_or(State::Latest, State::Available))
+                    Order::Check => check().map(|(newer, latest)| {
+                        (newer.map_or(State::Latest, State::Available), Some(latest))
+                    }),
+                    Order::Install(release) => {
+                        install(&release).map(|()| (State::Installed, None))
                     }
-                    Order::Install(release) => install(&release).map(|()| State::Installed),
                 };
-                if sender.send(result.unwrap_or_else(State::Failed)).is_err() {
+                if sender
+                    .send(result.unwrap_or_else(|error| (State::Failed(error), None)))
+                    .is_err()
+                {
                     break;
                 }
                 window.request_repaint();
@@ -287,6 +308,7 @@ impl Updates {
             orders,
             states,
             state: State::Unknown,
+            notes: None,
             can_install: installed_folder().is_some(),
         };
         if check_now {
@@ -297,10 +319,13 @@ impl Updates {
 
     /// `true` once, when the new version is in place.
     pub fn receive(&mut self) -> bool {
-        let Ok(state) = self.states.try_recv() else {
+        let Ok((state, notes)) = self.states.try_recv() else {
             return false;
         };
         self.state = state;
+        if notes.is_some() {
+            self.notes = notes;
+        }
         self.state == State::Installed
     }
 
@@ -349,7 +374,12 @@ mod tests {
         let digest = format!("sha256:{HASH}");
         let release = parse(&json("v1.2.3", EXE, &digest)).unwrap();
         assert_eq!(release.version, (1, 2, 3));
+        assert_eq!(release.body, "");
         assert_eq!(sha256(b"abc").unwrap(), release.sha256);
+        let with_notes = format!(
+            r#"{{"tag_name":"v1.2.3","body":"Fixed brightness.","assets":[{{"name":"{EXE}","digest":"{digest}"}}]}}"#
+        );
+        assert_eq!(parse(&with_notes).unwrap().body, "Fixed brightness.");
         assert_ne!(sha256(b"abd").unwrap(), release.sha256);
         // Without a usable hash there is nothing to install.
         assert_eq!(parse(&json("v1.2.3", EXE, "")), None);
@@ -382,6 +412,7 @@ mod tests {
     fn downloads_the_latest_release() {
         let json = get(w!("api.github.com"), LATEST).unwrap();
         let mut release = parse(&String::from_utf8(json).unwrap()).unwrap();
+        assert!(!release.body.is_empty());
         assert!(download(&release).unwrap().starts_with(b"MZ"));
         release.sha256[0] ^= 1;
         assert!(download(&release).is_err());

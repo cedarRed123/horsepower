@@ -208,6 +208,16 @@ impl BiosSwitch {
                 format!("BIOS returned code {code}"),
             ));
         }
+        let actual = match self {
+            Self::FanAlwaysOn => BiosSwitches::read().fan,
+            Self::BatteryExtender => BiosSwitches::read().extender,
+        };
+        if actual != Some(on) {
+            return Err(windows::core::Error::new(
+                E_FAIL,
+                format!("{} did not read back as asked.", self.name()),
+            ));
+        }
         Ok(())
     }
 }

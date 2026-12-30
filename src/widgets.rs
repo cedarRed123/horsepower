@@ -3,6 +3,7 @@
 
 use std::ops::RangeInclusive;
 use std::sync::Arc;
+use std::time::Duration;
 
 use eframe::egui::{self, Align, Color32, FontId, Layout, RichText, Sense, Stroke};
 use egui::{FontData, FontDefinitions, FontFamily, Role, WidgetInfo};
@@ -109,6 +110,40 @@ pub fn theme(context: &egui::Context) {
 /// `true` when a drag or typing ends, not on every pixel or digit.
 pub fn settled(response: &egui::Response) -> bool {
     response.drag_stopped() || (response.changed() && !response.dragged())
+}
+
+/// How often a dragged slider may write to hardware.
+const LIVE: Duration = Duration::from_millis(50);
+
+/// Whether enough time has passed for another live write.
+pub fn due(now: f64, last: Option<f64>, interval: f64) -> bool {
+    last.is_none_or(|last| now - last >= interval)
+}
+
+/// Live preview while dragging, throttled, and always when the drag or typing ends.
+pub fn preview(ui: &egui::Ui, response: &egui::Response) -> bool {
+    preview_every(ui, response, LIVE)
+}
+
+/// The same, with a caller-chosen interval for slower hardware.
+pub fn preview_every(ui: &egui::Ui, response: &egui::Response, interval: Duration) -> bool {
+    if settled(response) {
+        ui.data_mut(|data| data.insert_temp(response.id.with("live"), ui.input(|i| i.time)));
+        return true;
+    }
+    if !(response.dragged() && response.changed()) {
+        return false;
+    }
+    let now = ui.input(|i| i.time);
+    let id = response.id.with("live");
+    let last = ui.data(|data| data.get_temp::<f64>(id));
+    if due(now, last, interval.as_secs_f64()) {
+        ui.data_mut(|data| data.insert_temp(id, now));
+        true
+    } else {
+        ui.ctx().request_repaint_after(interval);
+        false
+    }
 }
 
 /// Lets `add` fill a column of at most the panels' width, in the middle.
@@ -321,7 +356,8 @@ impl Rows<'_> {
             .then_some(on)
     }
 
-    /// The new percentage when a drag or typing ends. `icons` go at its two ends.
+    /// The new percentage while dragging (throttled) and when the drag or typing ends.
+    /// `icons` go at its two ends.
     pub fn slider(&mut self, label: &str, icons: (&str, &str), value: &mut u8) -> Option<u8> {
         const RANGE: RangeInclusive<u8> = 0..=100;
         let done = self.row(label, "", |ui| {
@@ -332,7 +368,8 @@ impl Rows<'_> {
             let typed = settled(&ui.add_sized([52.0, 26.0], number));
             ui.label(RichText::new(icons.1).size(TEXT));
             let slider = egui::Slider::new(value, RANGE).show_value(false);
-            let dragged = settled(&ui.add(slider));
+            let response = ui.add(slider);
+            let dragged = preview(ui, &response);
             ui.label(RichText::new(icons.0).size(TEXT));
             typed || dragged
         });
@@ -447,4 +484,16 @@ pub fn switch(ui: &mut egui::Ui, label: &str, on: &mut bool) -> bool {
     let knob = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, place);
     painter.circle_filled(egui::pos2(knob, rect.center().y), 8.5, SAND);
     clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::due;
+
+    #[test]
+    fn live_writes_wait_for_the_interval() {
+        assert!(due(1.0, None, 0.05));
+        assert!(!due(1.02, Some(1.0), 0.05));
+        assert!(due(1.05, Some(1.0), 0.05));
+    }
 }

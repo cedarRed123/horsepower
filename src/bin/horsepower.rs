@@ -74,7 +74,7 @@ use eframe::egui;
 use links::Target;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use settings::{Change, Profile, When};
-use widgets::{card, icon, panel, pill, restore_default, settled, tile, Rows};
+use widgets::{card, icon, panel, pill, preview_every, restore_default, tile, Rows};
 use widgets::{ACCENT, BACKGROUND, BADGE, MUTED, SAND};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
@@ -167,6 +167,7 @@ const POWER_MODES: [modes::Overlay; 3] = [
     modes::Overlay::BestPerformance,
 ];
 /// A part that could not be read is `None` and its controls are hidden.
+#[derive(Clone)]
 struct State {
     profiles: Vec<u8>,
     mode: Option<u8>,
@@ -768,17 +769,17 @@ fn worker(commands: Receiver<Vec<Change>>, states: Sender<Update>, window: egui:
     // Not ours until the background process has put its own changes back.
     let mut switching = instance::Switching::new();
     let mut settled = switching.as_mut().is_some_and(|s| s.acquire());
-    let state = read(bios, Known::default());
+    let mut state = read(bios, Known::default());
     let known_from = |state: &State| Known {
         switches: Some(state.switches.clone()),
         sound: Some(state.sound.clone()),
     };
     let mut last = known_from(&state);
-    send(state, None);
+    send(state.clone(), None);
     let mut read_at = Instant::now();
     let mut switcher: Option<Switcher> = None;
     loop {
-        let changes = match commands.recv_timeout(Duration::from_secs(1)) {
+        let mut changes = match commands.recv_timeout(Duration::from_secs(1)) {
             Ok(changes) => changes,
             Err(RecvTimeoutError::Timeout) => Vec::new(),
             Err(RecvTimeoutError::Disconnected) => {
@@ -788,6 +789,10 @@ fn worker(commands: Receiver<Vec<Change>>, states: Sender<Update>, window: egui:
                 return;
             }
         };
+        while let Ok(more) = commands.try_recv() {
+            changes.extend(more);
+        }
+        changes = latest_live(changes);
         // Only a change made here is expected to move these.
         let mut known = last.clone();
         if changes.iter().any(Change::in_bios) || last.switches == Some(BiosSwitches::default()) {
@@ -797,6 +802,24 @@ fn worker(commands: Receiver<Vec<Change>>, states: Sender<Update>, window: egui:
             |change: &Change| matches!(change, Change::Preset(_) | Change::Equaliser { .. });
         if changes.iter().any(in_sound) {
             known.sound = None;
+        }
+        // Live slider writes must not wait for a full re-read of the PC.
+        let live = !changes.is_empty() && changes.iter().all(live_change);
+        if live {
+            let mut errors = Vec::new();
+            for change in &changes {
+                let result = match change {
+                    Change::Brightness(percent) => display::set_brightness_now(*percent)
+                        .map_err(|err| format!("Could not change that setting: {err}")),
+                    _ => apply(bios, change),
+                };
+                if let Err(err) = result {
+                    errors.push(err);
+                }
+            }
+            apply_live(&mut state, &changes);
+            send(state.clone(), (!errors.is_empty()).then_some(errors));
+            continue;
         }
         let current = if changes.len() > 1 {
             read(bios, known.clone()).snapshot()
@@ -820,13 +843,49 @@ fn worker(commands: Receiver<Vec<Change>>, states: Sender<Update>, window: egui:
         if switched {
             known = Known::default();
         }
-        let state = read(bios, known);
+        state = read(bios, known);
         last = known_from(&state);
         read_at = Instant::now();
         send(
-            state,
+            state.clone(),
             (!errors.is_empty() || switched && changes.is_empty()).then_some(errors),
         );
+    }
+}
+
+fn live_change(change: &Change) -> bool {
+    matches!(change, Change::Brightness(_) | Change::Volume { .. })
+}
+
+/// Keep only the latest brightness and volume while a slider is dragged.
+fn latest_live(changes: Vec<Change>) -> Vec<Change> {
+    let mut kept = Vec::new();
+    for change in changes {
+        if let Some(index) = kept.iter().position(|old| match (&change, old) {
+            (Change::Brightness(_), Change::Brightness(_)) => true,
+            (Change::Volume { mic: a, .. }, Change::Volume { mic: b, .. }) => a == b,
+            _ => false,
+        }) {
+            kept[index] = change;
+        } else {
+            kept.push(change);
+        }
+    }
+    kept
+}
+
+fn apply_live(state: &mut State, changes: &[Change]) {
+    for change in changes {
+        match change {
+            Change::Brightness(percent) => state.brightness = Some(*percent),
+            Change::Volume { mic, percent } => {
+                let endpoint = if *mic { &mut state.mic } else { &mut state.speaker };
+                if let Some(endpoint) = endpoint {
+                    endpoint.volume = *percent;
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -914,6 +973,23 @@ struct App {
     updates: update::Updates,
     /// An update is in place; closing now starts it.
     restart: bool,
+    /// The What's new card is open.
+    show_notes: bool,
+}
+
+/// Release notes as plain text: drop the markup GitHub uses, keep the words.
+fn notes_text(body: &str) -> String {
+    body.lines()
+        .map(|line| {
+            let line = line.trim_end();
+            let line = line.strip_prefix("> ").unwrap_or(line);
+            let line = line.trim_start_matches('#').trim_start();
+            line.replace("**", "").replace('`', "")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_owned()
 }
 
 /// A row that opens a page or tool; hidden when this PC does not have it.
@@ -1005,7 +1081,7 @@ fn sound_rows(
     }
 }
 
-/// `true` when one was moved and let go.
+/// `true` when one was moved, including a throttled live drag.
 fn bands(ui: &mut egui::Ui, gains: &mut [i8; dts::BANDS.len()]) -> bool {
     let mut moved = false;
     ui.columns(gains.len(), |columns| {
@@ -1017,7 +1093,8 @@ fn bands(ui: &mut egui::Ui, gains: &mut [i8; dts::BANDS.len()]) -> bool {
                 });
                 let range = -dts::GAIN_LIMIT..=dts::GAIN_LIMIT;
                 let slider = egui::Slider::new(gain, range).vertical().show_value(false);
-                moved |= settled(&ui.add(slider));
+                let response = ui.add(slider);
+                moved |= preview_every(ui, &response, Duration::from_millis(120));
                 ui.small(if hertz < 1000 {
                     hertz.to_string()
                 } else {
@@ -1081,6 +1158,7 @@ impl App {
             to_tray: false,
             updates: update::Updates::new(context.clone(), options.check_for_updates),
             restart: false,
+            show_notes: false,
         }
     }
 
@@ -1485,6 +1563,9 @@ impl App {
             options.check_for_updates = on.unwrap_or(options.check_for_updates);
             self.update_row(rows);
         });
+        if self.show_notes {
+            self.notes_card(ui);
+        }
         if options != self.options {
             match options::write(options) {
                 Ok(()) => self.options = options,
@@ -1521,14 +1602,17 @@ impl App {
                         false
                     }
                 };
-                let hint = "Opens the notes of the latest version in your browser.";
+                let hint = "Shows the notes of the latest version in this window.";
                 let news = ui.add(pill("What's new")).on_hover_text(hint);
                 (clicked, news.clicked())
             })
             .inner
         });
         if news {
-            self.error = links::open(RELEASES).err();
+            self.show_notes = true;
+            if self.updates.notes.is_none() {
+                self.updates.check();
+            }
         }
         if !clicked {
             return;
@@ -1540,6 +1624,40 @@ impl App {
         } else {
             self.error = links::open(RELEASES).err();
         }
+    }
+
+    fn notes_card(&mut self, ui: &mut egui::Ui) {
+        panel(ui, "What's new", |rows| {
+            rows.full(|ui| match &self.updates.notes {
+                Some(release) => {
+                    ui.label(
+                        egui::RichText::new(format!("Version {}", release.name()))
+                            .size(16.0)
+                            .strong(),
+                    );
+                    let notes = notes_text(&release.body);
+                    if notes.is_empty() {
+                        ui.label(egui::RichText::new("This version has no notes.").color(MUTED));
+                    } else {
+                        ui.add(egui::Label::new(notes).wrap());
+                    }
+                }
+                None if matches!(self.updates.state, update::State::Checking) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Loading the notes...");
+                    });
+                }
+                None => {
+                    ui.label(egui::RichText::new("The notes could not be loaded.").color(MUTED));
+                }
+            });
+            rows.full(|ui| {
+                if ui.add(pill("Close")).clicked() {
+                    self.show_notes = false;
+                }
+            });
+        });
     }
 
     fn profiles_tab(&mut self, ui: &mut egui::Ui, out: &mut Vec<Change>) {
@@ -1908,12 +2026,20 @@ fn main() -> eframe::Result {
     if environment::repair().is_none() {
         std::process::exit(1);
     }
-    // The only two arguments: from the sign-in task, and from a window that closes.
+    // From the sign-in task, from a window that closes, and from uninstall.
     for (argument, at_sign_in) in [("--background", true), ("--tray", false)] {
         if std::env::args_os().skip(1).eq([OsString::from(argument)]) {
             background(at_sign_in);
             return Ok(());
         }
+    }
+    if std::env::args_os().skip(1).eq([OsString::from("--restore")]) {
+        if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok() {
+            for error in hp_software::restore_all() {
+                eprintln!("{error}");
+            }
+        }
+        return Ok(());
     }
     // Held until exit, after the worker has put everything back.
     let start = Instant::now();

@@ -87,7 +87,7 @@ This builds `horsepower.exe` (the app) and `hp-control.exe` (the command-line to
 Rust puts the paths of the source files, and with them your user name, into the exe. The published exe is built without them:
 
 ```powershell
-cargo build --release --config "target.x86_64-pc-windows-msvc.rustflags=['--remap-path-prefix=$HOME=~']"
+cargo build --release --config "target.x86_64-pc-windows-msvc.rustflags=['-C','target-feature=+crt-static','-C','control-flow-guard','--remap-path-prefix=$HOME=~']"
 ```
 
 ## Install
@@ -110,7 +110,7 @@ Once installed, open HorsePower from its Start menu entry and nothing in normal 
 
 ### Updates
 
-When the window opens, HorsePower asks GitHub whether there is a newer release. If there is, the start page shows an "Update available" button and a badge on Settings. "What's new" there opens the release notes. "Update now" downloads it, replaces the installed exe and restarts HorsePower. Nothing is installed without that click, and "Check for updates" turns the question off. GitHub sees your IP address and the name "HorsePower", as with any visit; nothing else is sent.
+When the window opens, HorsePower asks GitHub whether there is a newer release. If there is, the start page shows an "Update available" button and a badge on Settings. "What's new" there shows the release notes in a card in the window. "Update now" downloads it, replaces the installed exe and restarts HorsePower. Nothing is installed without that click, and "Check for updates" turns the question off. GitHub sees your IP address and the name "HorsePower", as with any visit; nothing else is sent.
 
 The download comes from this repository's releases over HTTPS, must be a newer version and must have the SHA-256 that GitHub lists for it. That protects against a damaged or swapped file, not against someone who can publish releases in this repository: as with a manual download, you trust that account. The exe is not signed.
 
@@ -122,7 +122,7 @@ Administrator is needed once to install. After that the app opens **with adminis
 
 What limits the risk:
 
-- The installed exe is under Program Files. The only arguments the app acts on are `--background` and `--tray`, which both show just the tray icon, and only the window uses the network, for [updates](#updates). DLLs load only from System32 and the app's own folder.
+- The installed exe is under Program Files. The arguments the app acts on are `--background` and `--tray`, which both show just the tray icon, and `--restore`, which puts back HP software changes before uninstall. Only the window uses the network, for [updates](#updates). DLLs load only from System32 and the app's own folder.
 - Saved profiles, options and what the HP software page changed are under `HKLM\SOFTWARE\HorsePower`, in keys for your account that ordinary programs cannot write, so they cannot create or edit a profile for the app to apply. They can still cause a saved battery, plugged-in or app profile to apply, for example by running a program with the bound exe name. Each line is still validated and unknown ones are dropped. Other accounts on the PC can read the profiles.
 - The tray icon accepts only two messages from ordinary programs: a click, and the news that the taskbar restarted. A program could use the first to open the window or its menu, as it can by starting the task.
 - The HP software page ends programs only by the folder HP installed them in under Program Files, or by the process Windows reports for a service, not by name.
@@ -139,7 +139,7 @@ In an administrator PowerShell:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
 ```
 
-This stops the app and removes both tasks, the shortcut and the installed exe. Saved profiles and options stay in the registry under `HKLM\SOFTWARE\HorsePower`.
+This stops the app, puts back HP software changes HorsePower remembers, and removes both tasks, the shortcut and the installed exe. Saved profiles and options stay in the registry under `HKLM\SOFTWARE\HorsePower`.
 
 Earlier builds saved profiles under `HKCU\Software\HorsePower`, where any of your programs could write them. Those are ignored, not imported: save them again in the Profiles tab.
 

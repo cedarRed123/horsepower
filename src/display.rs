@@ -19,17 +19,33 @@ pub fn brightness() -> Result<u8> {
     Ok(value.min(100) as u8)
 }
 
-pub fn set_brightness(percent: u8) -> Result<()> {
+fn write_brightness(percent: u8) -> Result<()> {
     let services = wmi::connect(r"root\wmi")?;
     wmi::call(
         &services,
         "WmiMonitorBrightnessMethods",
         "WmiSetBrightness",
         &[
-            ("Timeout", VARIANT::from(1i32)),
+            // 0: change now, like the Windows brightness slider.
+            ("Timeout", VARIANT::from(0i32)),
             ("Brightness", VARIANT::from(percent.min(100))),
         ],
     )?;
+    Ok(())
+}
+
+/// Instant brightness, for dragging the slider.
+pub fn set_brightness_now(percent: u8) -> Result<()> {
+    write_brightness(percent)
+}
+
+pub fn set_brightness(percent: u8) -> Result<()> {
+    let percent = percent.min(100);
+    write_brightness(percent)?;
+    let actual = brightness()?;
+    if actual.abs_diff(percent) > 1 {
+        return Err(windows::Win32::Foundation::E_FAIL.into());
+    }
     Ok(())
 }
 

@@ -702,6 +702,11 @@ fn carry_out(order: &Order) -> Report {
     }
 }
 
+/// Puts back every HP software change HorsePower remembers. For uninstall.
+pub fn restore_all() -> Vec<String> {
+    carry_out(&Order::PutBack).errors
+}
+
 /// The page. Windows answers slowly here, so a thread does the asking.
 pub struct Controls {
     orders: Sender<Order>,
