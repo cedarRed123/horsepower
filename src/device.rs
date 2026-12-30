@@ -1,5 +1,6 @@
 //! What this PC is, read locally from WMI. Nothing is sent anywhere.
 
+use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::Wmi::{IWbemClassObject, IWbemServices};
 
@@ -116,9 +117,15 @@ fn hp_bios_preferences() -> Vec<(String, String)> {
     settings
 }
 
+/// COM may already be STA on the window thread. That is still usable for WMI.
+fn com_ready() -> bool {
+    let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    hr.is_ok() || hr == RPC_E_CHANGED_MODE
+}
+
 /// The firmware version Windows reports, if WMI answers.
 pub fn bios_version() -> Option<String> {
-    if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
+    if !com_ready() {
         return None;
     }
     let services = wmi::connect(r"root\cimv2").ok()?;
@@ -127,7 +134,7 @@ pub fn bios_version() -> Option<String> {
 
 /// Slow (a second or two), so call it off the window's thread.
 pub fn read() -> Vec<Section> {
-    if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
+    if !com_ready() {
         return Vec::new();
     }
     let Ok(services) = wmi::connect(r"root\cimv2") else {

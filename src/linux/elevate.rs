@@ -4,22 +4,31 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 fn helper_path() -> Option<PathBuf> {
+    // pkexec must run the installed helper. A copy next to the exe can be replaced by the user.
     let installed = PathBuf::from("/usr/lib/horsepower/horsepower-write");
-    if installed.exists() {
-        return Some(installed);
-    }
-    let local = std::env::current_exe()
-        .ok()?
-        .parent()?
-        .join("horsepower-write");
-    local.exists().then_some(local)
+    installed.exists().then_some(installed)
 }
 
 // Allowed writes, all absolute normalized sysfs paths with no `..`:
 //   /sys/firmware/acpi/platform_profile
 //   /sys/class/platform-profile/<device>/profile
-//   /sys/class/firmware-attributes/hp-bioscfg/attributes/<attribute>/current_value
+//   /sys/class/firmware-attributes/hp-bioscfg/attributes/<Fan Always On or Adaptive Battery>/current_value
 //   /sys/class/backlight/<device>/brightness
+
+fn bios_attribute(name: &str) -> bool {
+    if !is_sysfs_name(name) {
+        return false;
+    }
+    let normalized: String = name
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect();
+    matches!(
+        normalized.as_str(),
+        "fanalwayson" | "adaptivebatteryextender" | "adaptivebatteryoptimizer"
+    )
+}
 
 fn is_sysfs_name(name: &str) -> bool {
     !name.is_empty()
@@ -49,7 +58,7 @@ fn allowed_text(path: &str) -> bool {
         ["", "sys", "firmware", "acpi", "platform_profile"] => true,
         ["", "sys", "class", "platform-profile", name, "profile"] => is_sysfs_name(name),
         ["", "sys", "class", "firmware-attributes", "hp-bioscfg", "attributes", name, "current_value"] => {
-            is_sysfs_name(name)
+            bios_attribute(name)
         }
         ["", "sys", "class", "backlight", name, "brightness"] => is_sysfs_name(name),
         _ => false,
@@ -133,6 +142,7 @@ mod tests {
             "/sys/class/backlight/intel_backlight/brightness/",
             "/sys/class/backlight/intel_backlight/type",
             "/sys/class/firmware-attributes/hp-bioscfg/authentication/Admin/current_password",
+            "/sys/class/firmware-attributes/hp-bioscfg/attributes/Post Hotkey Delay/current_value",
             "/sys/firmware/acpi/platform_profile_choices",
             "/sys/class/platform-profile/platform-profile-0/choices",
             "/tmp/brightness",

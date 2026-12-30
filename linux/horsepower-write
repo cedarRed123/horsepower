@@ -3,7 +3,7 @@
 # Allowed paths must be absolute, normalized, and free of "..":
 #   /sys/firmware/acpi/platform_profile
 #   /sys/class/platform-profile/<device>/profile
-#   /sys/class/firmware-attributes/hp-bioscfg/attributes/<attribute>/current_value
+#   /sys/class/firmware-attributes/hp-bioscfg/attributes/<Fan Always On or Adaptive Battery>/current_value
 #   /sys/class/backlight/<device>/brightness
 set -eu
 path=${1-}
@@ -49,7 +49,10 @@ case "$path" in
     name=${path#/sys/class/firmware-attributes/hp-bioscfg/attributes/}
     name=${name%/current_value}
     if one_name "$name"; then
-      allowed=1
+      key=$(printf '%s' "$name" | tr -cd 'A-Za-z0-9' | tr 'A-Z' 'a-z')
+      case "$key" in
+        fanalwayson|adaptivebatteryextender|adaptivebatteryoptimizer) allowed=1 ;;
+      esac
     fi
     ;;
   /sys/class/backlight/*/brightness)

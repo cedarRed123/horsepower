@@ -28,7 +28,8 @@ fn kind(dir: &Path) -> String {
 fn ac_supply(kind: &str) -> bool {
     matches!(
         kind.to_ascii_lowercase().as_str(),
-        "mains" | "usb" | "usb_c" | "usb_pd" | "usb_dcp" | "usb_cdp" | "wireless"
+        "mains" | "usb" | "usb_c" | "usb_pd" | "usb_pd_drp" | "usb_dcp" | "usb_cdp"
+        | "usb_aca" | "usb_hvdcp" | "usb_hvdcp_3" | "wireless"
     )
 }
 
@@ -105,6 +106,8 @@ mod tests {
         assert!(ac_supply("Mains"));
         assert!(ac_supply("usb_pd"));
         assert!(ac_supply("USB_C"));
+        assert!(ac_supply("USB_PD_DRP"));
+        assert!(ac_supply("usb_hvdcp"));
         assert!(!ac_supply("Battery"));
     }
 }

@@ -22,11 +22,19 @@ pub fn latest_tag() -> Option<String> {
         return None;
     }
     let text = String::from_utf8_lossy(&output.stdout);
-    text.split("\"tag_name\"")
-        .nth(1)?
-        .split('"')
-        .nth(1)
-        .map(str::to_owned)
+    let mut best: Option<((u32, u32, u32), String)> = None;
+    for chunk in text.split("\"tag_name\"").skip(1) {
+        let Some(tag) = chunk.split('"').nth(1) else {
+            continue;
+        };
+        let Some(parsed) = version(tag) else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|(best_version, _)| parsed > *best_version) {
+            best = Some((parsed, tag.to_owned()));
+        }
+    }
+    best.map(|(_, tag)| tag)
 }
 
 pub fn available() -> Option<String> {

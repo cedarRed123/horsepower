@@ -686,6 +686,8 @@ fn open_window() {
 fn background(at_sign_in: bool) {
     // The check needs the window, so nothing runs before that has been opened.
     if !options::compatible_for_this_bios() {
+        // The check needs the window. Open it so a version or BIOS change is not silent.
+        open_window();
         return;
     }
     let Some((_only, false)) = instance::Named::create(instance::BACKGROUND) else {
@@ -971,7 +973,7 @@ struct App {
     updates: update::Updates,
     /// An update is in place; closing now starts it.
     restart: bool,
-    /// The What's new card is open.
+    /// The What's new popup is open.
     show_notes: bool,
     /// The dedicated update window is open.
     show_setup: bool,

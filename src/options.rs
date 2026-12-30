@@ -111,14 +111,19 @@ pub fn compatible_for_this_bios() -> bool {
         return false;
     }
     let Some(saved) = key().ok().and_then(|key| key.text("CompatibleBios")) else {
-        return true;
+        let _ = clear_compatible();
+        return false;
     };
     match crate::device::bios_version() {
-        Some(now) if now != saved => {
+        Some(now) if now == saved => true,
+        Some(_) => {
             let _ = clear_compatible();
             false
         }
-        _ => true,
+        None => {
+            let _ = clear_compatible();
+            false
+        }
     }
 }
 
