@@ -7,12 +7,67 @@ use eframe::egui;
 use crate::gui_worker::{self, Command, Event, Snapshot};
 use crate::linux::saved_profiles::{Catalog, SavedProfile, Settings, Source};
 use crate::linux::{device, profile, saved_profiles, update};
-use crate::widgets::{self, panel, pill, Rows};
-use crate::widgets::{BACKGROUND, MUTED, SAND};
+use crate::widgets::{self, panel, pill, tile, Rows};
+use crate::widgets::{ACCENT, BACKGROUND, BADGE, MUTED, SAND};
 
 const LOGO: &[u8] = include_bytes!("../../assets/horsepower.png");
+const NOTEBOOK: &[u8] = include_bytes!("../../assets/notebook-hero.png");
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Performance,
+    Audio,
+    Display,
+    Battery,
+    Profiles,
+    Device,
+    Support,
+    Settings,
+}
+
+impl Tab {
+    const ALL: [Self; 8] = [
+        Self::Performance,
+        Self::Audio,
+        Self::Display,
+        Self::Battery,
+        Self::Profiles,
+        Self::Device,
+        Self::Support,
+        Self::Settings,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Performance => "Performance",
+            Self::Audio => "Audio",
+            Self::Display => "Display",
+            Self::Battery => "Battery",
+            Self::Profiles => "Profiles",
+            Self::Device => "Device",
+            Self::Support => "Support",
+            Self::Settings => "Settings",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Performance => "↗",
+            Self::Audio => "♪",
+            Self::Display => "▣",
+            Self::Battery => "▰",
+            Self::Profiles => "≡",
+            Self::Device => "▱",
+            Self::Support => "?",
+            Self::Settings => "⊙",
+        }
+    }
+}
 
 struct App {
+    tab: Option<Tab>,
+    logo: Option<egui::TextureHandle>,
+    notebook: Option<egui::TextureHandle>,
     commands: Sender<Command>,
     events: Receiver<Event>,
     snapshot: Option<Box<Snapshot>>,
@@ -41,6 +96,9 @@ impl App {
     fn new(ctx: &egui::Context) -> Self {
         let (commands, events) = gui_worker::start(ctx);
         Self {
+            tab: None,
+            logo: load_texture(ctx, "logo", LOGO),
+            notebook: load_texture(ctx, "notebook-hero", NOTEBOOK),
             commands,
             events,
             snapshot: None,
@@ -101,101 +159,232 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.receive();
+        let mut go = self.navigation(ui);
+        let mut command = None;
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(BACKGROUND)
-                    .inner_margin(egui::Margin::symmetric(24, 12)),
+                    .inner_margin(egui::Margin::symmetric(24, 6)),
             )
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("HorsePower")
-                            .size(20.0)
-                            .strong()
-                            .color(SAND),
-                    );
-                    ui.label(egui::RichText::new("Linux").color(MUTED));
-                });
                 if let Some(err) = &self.error {
-                    ui.colored_label(ui.visuals().error_fg_color, err);
+                    let dismissed = ui
+                        .horizontal(|ui| {
+                            ui.colored_label(ui.visuals().error_fg_color, err);
+                            ui.small_button("Dismiss").clicked()
+                        })
+                        .inner;
+                    if dismissed {
+                        self.error = None;
+                    }
                 }
                 if self.pending {
                     ui.label("Working…");
                 }
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    let command = ui
-                        .add_enabled_ui(!self.pending && !self.stopped, |ui| {
-                            let mut command = self.home(ui);
-                            if let Some(snapshot) = &self.snapshot {
-                                Self::service_status(ui, snapshot);
-                                command = command.or(Self::performance(ui, snapshot));
-                                command = command.or(Self::audio(ui, snapshot));
-                                command = command.or(Self::display(ui, snapshot));
-                                Self::battery(ui, snapshot);
-                                Self::device(ui, snapshot);
-                            }
-                            command.or(self.saved_profiles(ui))
-                        })
-                        .inner;
-                    if let Some(command) = command {
-                        self.submit(command);
-                    }
-                });
+                egui::ScrollArea::vertical()
+                    .id_salt(self.tab.map_or("dashboard", Tab::label))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if let Some(tab) = self.tab {
+                            command = ui
+                                .add_enabled_ui(!self.pending && !self.stopped, |ui| {
+                                    self.page(ui, tab)
+                                })
+                                .inner;
+                        } else if let Some(tab) = self.dashboard(ui) {
+                            go = Some(Some(tab));
+                        }
+                    });
             });
+        if let Some(tab) = go {
+            self.tab = tab;
+            ui.ctx().request_repaint();
+        }
+        if let Some(command) = command {
+            self.submit(command);
+        }
     }
 }
 
 impl App {
-    fn home(&self, ui: &mut egui::Ui) -> Option<Command> {
-        let mut command = None;
-        panel(ui, "This PC", |rows| {
-            if let Some(snapshot) = &self.snapshot {
-                let power = match snapshot.source {
-                    Some(true) => "Plugged in",
-                    Some(false) => "On battery",
-                    None => "Power source unavailable",
-                };
-                rows.fact("Power", power);
-                if let Some(percent) = snapshot
-                    .battery
-                    .as_ref()
-                    .and_then(|battery| battery.percent)
-                {
-                    rows.fact("Battery", &format!("{percent}%"));
+    fn navigation(&self, ui: &mut egui::Ui) -> Option<Option<Tab>> {
+        let mut go = None;
+        egui::Panel::top("horsepower_navigation")
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(BACKGROUND).inner_margin(12.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if self.tab.is_some()
+                        && ui
+                            .add(pill("←").min_size(egui::vec2(34.0, 34.0)))
+                            .on_hover_text("Back")
+                            .clicked()
+                    {
+                        go = Some(None);
+                    }
+                    if let Some(logo) = &self.logo {
+                        ui.add(egui::Image::new((logo.id(), egui::vec2(28.0, 28.0))));
+                    }
+                    ui.label(egui::RichText::new("HorsePower").size(17.0).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if self.tab.is_some() {
+                            self.power_status(ui);
+                        } else if self.update.is_some() {
+                            let text =
+                                egui::RichText::new("Update available").color(egui::Color32::WHITE);
+                            if ui.add(pill(text).fill(BADGE)).clicked() {
+                                go = Some(Some(Tab::Settings));
+                            }
+                        }
+                    });
+                });
+            });
+        go
+    }
+
+    fn power_status(&self, ui: &mut egui::Ui) {
+        let text = match &self.snapshot {
+            None => "Reading this PC…".to_owned(),
+            Some(snapshot) => match snapshot
+                .battery
+                .as_ref()
+                .and_then(|battery| battery.percent)
+            {
+                Some(percent) => format!("{percent}%, {}", power_source(snapshot.source)),
+                None => power_source(snapshot.source).to_owned(),
+            },
+        };
+        egui::Frame::new()
+            .stroke(egui::Stroke::new(1.0, MUTED))
+            .corner_radius(14.0)
+            .inner_margin(egui::Margin::symmetric(12, 4))
+            .show(ui, |ui| ui.label(egui::RichText::new(text).color(SAND)));
+    }
+
+    fn summary(&self, tab: Tab) -> String {
+        let snapshot = self.snapshot.as_deref();
+        match tab {
+            Tab::Performance => snapshot
+                .and_then(|state| state.thermal.as_ref().ok())
+                .map_or_else(
+                    || "Thermal profiles and BIOS".to_owned(),
+                    |state| profile::label(&state.current),
+                ),
+            Tab::Audio => match snapshot.and_then(|state| state.speaker.as_ref()) {
+                Some(speaker) if speaker.muted => "Muted".to_owned(),
+                Some(speaker) => format!("Volume {}%", speaker.percent),
+                None => "Speakers and microphone".to_owned(),
+            },
+            Tab::Display => snapshot.and_then(|state| state.brightness).map_or_else(
+                || "Screen brightness".to_owned(),
+                |percent| format!("Brightness {percent}%"),
+            ),
+            Tab::Battery => snapshot
+                .and_then(|state| state.battery.as_ref()?.health_percent)
+                .map_or_else(
+                    || "Charge and power source".to_owned(),
+                    |percent| format!("Health {percent}%"),
+                ),
+            Tab::Profiles => match self.catalog.as_ref().map(|catalog| catalog.entries.len()) {
+                Some(0) => "None saved".to_owned(),
+                Some(count) => format!("{count} saved"),
+                None => "Saved settings".to_owned(),
+            },
+            Tab::Device => "About this PC".to_owned(),
+            Tab::Support => "Diagnostics and services".to_owned(),
+            Tab::Settings if self.update.is_some() => "Update available".to_owned(),
+            Tab::Settings => "Version and updates".to_owned(),
+        }
+    }
+
+    fn dashboard(&self, ui: &mut egui::Ui) -> Option<Tab> {
+        let height = 210.0;
+        ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
+            ui.columns_const(|[summary, visual]| {
+                summary.vertical(|ui| {
+                    ui.add_space(36.0);
+                    ui.label(egui::RichText::new("My Notebook").size(36.0).strong());
+                    if let Some(model) = self
+                        .snapshot
+                        .as_ref()
+                        .and_then(|state| state.device.product.as_ref())
+                    {
+                        ui.label(egui::RichText::new(model).size(16.0).color(ACCENT));
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| self.power_status(ui));
+                });
+                if let Some(image) = &self.notebook {
+                    visual.vertical_centered(|ui| {
+                        let bounds = egui::vec2(ui.available_width(), height);
+                        ui.add(
+                            egui::Image::new((image.id(), image.resolution_vec2()))
+                                .max_size(bounds),
+                        );
+                    });
                 }
-                match &snapshot.thermal {
-                    Ok(profiles) => rows.fact("Profile", &profile::label(&profiles.current)),
-                    Err(err) => rows.fact("Profile", err),
+            });
+        });
+        ui.add_space(8.0);
+        let mut go = None;
+        for row in Tab::ALL.chunks(2) {
+            ui.columns_const(|cells: &mut [egui::Ui; 2]| {
+                for (cell, &tab) in cells.iter_mut().zip(row) {
+                    let badge = tab == Tab::Settings && self.update.is_some();
+                    if tile(cell, tab.label(), &self.summary(tab), tab.icon(), badge) {
+                        go = Some(tab);
+                    }
                 }
-                for (label, available) in [
-                    ("Profiles", snapshot.thermal.is_ok()),
-                    ("BIOS switches", !snapshot.switches.is_empty()),
-                    ("Brightness", snapshot.brightness.is_some()),
-                    (
-                        "Audio",
-                        snapshot.speaker.is_some() || snapshot.microphone.is_some(),
-                    ),
-                ] {
-                    rows.fact(label, if available { "available" } else { "missing" });
-                }
-            } else {
-                rows.fact("Hardware", "Checking…");
+            });
+        }
+        go
+    }
+
+    fn page(&mut self, ui: &mut egui::Ui, tab: Tab) -> Option<Command> {
+        match (tab, self.snapshot.as_deref()) {
+            (Tab::Profiles, _) => self.saved_profiles(ui),
+            (Tab::Settings, _) => self.settings(ui),
+            (Tab::Performance, Some(snapshot)) => Self::performance(ui, snapshot),
+            (Tab::Audio, Some(snapshot)) => Self::audio(ui, snapshot),
+            (Tab::Display, Some(snapshot)) => Self::display(ui, snapshot),
+            (Tab::Battery, Some(snapshot)) => Self::battery(ui, snapshot),
+            (Tab::Device, Some(snapshot)) => {
+                Self::device(ui, snapshot);
+                None
             }
+            (Tab::Support, Some(snapshot)) => {
+                Self::service_status(ui, snapshot);
+                None
+            }
+            (_, None) => {
+                panel(ui, tab.label(), |rows| {
+                    rows.fact("Status", "Reading this PC…")
+                });
+                None
+            }
+        }
+    }
+
+    fn settings(&self, ui: &mut egui::Ui) -> Option<Command> {
+        let mut command = None;
+        panel(ui, "Settings", |rows| {
+            rows.section("Updates");
+            rows.fact("This version", update::VERSION);
             if let Some(tag) = &self.update {
                 rows.fact("Update", &format!("{tag} is available"));
                 if rows.full(|ui| ui.add(pill("Open releases")).clicked()) {
                     command = Some(Command::OpenReleases);
                 }
-            } else {
-                rows.fact("This version", update::VERSION);
             }
         });
         command
     }
 
     fn service_status(ui: &mut egui::Ui, snapshot: &Snapshot) {
-        panel(ui, "Linux services and drivers", |rows| {
+        panel(ui, "Diagnostics", |rows| {
+            rows.section("Linux services and drivers");
             for (name, state) in snapshot.diagnostics.rows() {
                 rows.fact(name, state);
             }
@@ -207,43 +396,33 @@ impl App {
         panel(ui, "Performance", |rows| {
             match &snapshot.thermal {
                 Ok(profiles) => {
-                    rows.full(|ui| {
-                        ui.label("These are the profiles this kernel and firmware actually offer.");
-                    });
-                    for choice in &profiles.choices {
-                        let selected = choice == &profiles.current;
-                        let label = profile::label(choice);
-                        let clicked = rows.full(|ui| {
-                            ui.add(pill(if selected {
-                                format!("{label}  ·  current")
-                            } else {
-                                label
-                            }))
-                            .clicked()
-                        });
-                        if clicked && !selected {
-                            command = Some(Command::Thermal(choice.clone()));
-                        }
-                    }
+                    let labels: Vec<_> = profiles
+                        .choices
+                        .iter()
+                        .map(|choice| profile::label(choice))
+                        .collect();
+                    let options = profiles
+                        .choices
+                        .iter()
+                        .zip(labels.iter().map(String::as_str));
+                    command = rows
+                        .choices("Thermal profile", options, Some(&profiles.current))
+                        .cloned()
+                        .map(Command::Thermal);
                 }
                 Err(err) => rows.fact("Thermal profiles unavailable", err),
             }
-            for switch in &snapshot.switches {
-                let on = switch.on;
-                if rows.switch(&switch.label, "Read from hp-bioscfg.", Some(on)) == Some(!on) {
-                    command = Some(Command::Bios(switch.clone(), !on));
-                }
+            if let Some(bios) = bios_controls(rows, snapshot, false) {
+                command = Some(bios);
             }
         });
         command
     }
 
     fn audio(ui: &mut egui::Ui, snapshot: &Snapshot) -> Option<Command> {
-        if snapshot.speaker.is_none() && snapshot.microphone.is_none() {
-            return None;
-        }
         let mut command = None;
         panel(ui, "Audio", |rows| {
+            rows.section("Speakers");
             if let Some(volume) = &snapshot.speaker {
                 rows.fact("Output", volume.backend);
                 if let Some(next) = percent_slider(rows, "Volume", volume.percent) {
@@ -254,10 +433,13 @@ impl App {
                 {
                     command = Some(Command::SpeakerMute(!volume.muted));
                 }
+            } else {
+                rows.fact("Output", "Unavailable");
             }
+            rows.section("Microphone");
             if let Some(mic) = &snapshot.microphone {
                 rows.fact("Input", mic.backend);
-                if let Some(next) = percent_slider(rows, "Microphone", mic.percent) {
+                if let Some(next) = percent_slider(rows, "Microphone volume", mic.percent) {
                     command = Some(Command::MicVolume(next));
                 }
                 if rows.switch("Mute microphone", "Default microphone.", Some(mic.muted))
@@ -265,16 +447,21 @@ impl App {
                 {
                     command = Some(Command::MicMute(!mic.muted));
                 }
+            } else {
+                rows.fact("Input", "Unavailable");
             }
         });
         command
     }
 
     fn display(ui: &mut egui::Ui, snapshot: &Snapshot) -> Option<Command> {
-        let percent = snapshot.brightness?;
         let mut command = None;
         panel(ui, "Display", |rows| {
-            command = percent_slider(rows, "Brightness", percent).map(Command::Brightness);
+            if let Some(percent) = snapshot.brightness {
+                command = percent_slider(rows, "Brightness", percent).map(Command::Brightness);
+            } else {
+                rows.fact("Brightness", "Unavailable");
+            }
         });
         command
     }
@@ -416,11 +603,18 @@ impl App {
         command
     }
 
-    fn battery(ui: &mut egui::Ui, snapshot: &Snapshot) {
-        let Some(battery) = &snapshot.battery else {
-            return;
-        };
+    fn battery(ui: &mut egui::Ui, snapshot: &Snapshot) -> Option<Command> {
+        let mut command = None;
         panel(ui, "Battery", |rows| {
+            rows.fact("Power source", power_source(snapshot.source));
+            command = bios_controls(rows, snapshot, true);
+            let Some(battery) = &snapshot.battery else {
+                rows.fact("Battery details", "Unavailable");
+                return;
+            };
+            if let Some(percent) = battery.percent {
+                rows.fact("Charge", &format!("{percent}%"));
+            }
             if let Some(status) = &battery.status {
                 rows.fact("Status", status);
             }
@@ -443,6 +637,7 @@ impl App {
                 rows.fact("Serial", serial);
             }
         });
+        command
     }
 
     fn device(ui: &mut egui::Ui, snapshot: &Snapshot) {
@@ -465,6 +660,36 @@ impl App {
             }
         });
     }
+}
+
+fn power_source(on_ac: Option<bool>) -> &'static str {
+    match on_ac {
+        Some(true) => "Plugged in",
+        Some(false) => "On battery",
+        None => "Power source unavailable",
+    }
+}
+
+fn bios_controls(rows: &mut Rows<'_>, snapshot: &Snapshot, battery_page: bool) -> Option<Command> {
+    let mut command = None;
+    for switch in &snapshot.switches {
+        if (switch.label == "Adaptive Battery Extender") != battery_page {
+            continue;
+        }
+        if let Some(on) = rows.switch(&switch.label, "Read from hp-bioscfg.", Some(switch.on)) {
+            command = Some(Command::Bios(switch.clone(), on));
+        }
+    }
+    command
+}
+
+fn load_texture(ctx: &egui::Context, label: &str, png: &[u8]) -> Option<egui::TextureHandle> {
+    let image = eframe::icon_data::from_png_bytes(png).ok()?;
+    let pixels = egui::ColorImage::from_rgba_unmultiplied(
+        [image.width as usize, image.height as usize],
+        &image.rgba,
+    );
+    Some(ctx.load_texture(label, pixels, egui::TextureOptions::LINEAR))
 }
 
 fn capture<T>(
@@ -525,6 +750,15 @@ pub fn run() -> eframe::Result {
         options,
         Box::new(|context| {
             widgets::theme(&context.egui_ctx);
+            let mut fonts = egui::FontDefinitions::default();
+            if fonts.font_data.contains_key("Hack") {
+                fonts
+                    .families
+                    .entry(egui::FontFamily::Proportional)
+                    .or_default()
+                    .push("Hack".to_owned());
+            }
+            context.egui_ctx.set_fonts(fonts);
             Ok(Box::new(App::new(&context.egui_ctx)))
         }),
     )
