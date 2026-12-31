@@ -217,15 +217,17 @@ impl Services {
             return Ok(false);
         }
         let hint = "Use the desktop power settings to see available daemon modes.";
-        if !matches!(name, "balanced" | "performance" | "power-saver") {
-            return Err(format!(
+        let policy = match name {
+            "balanced" | "performance" | "power-saver" => name,
+            "low-power" | "quiet" => "power-saver",
+            _ => return Err(format!(
                 "The power-profile daemon owns profile changes. It has no exact policy for the firmware preset '{name}'. {hint}"
-            ));
-        }
+            )),
+        };
         let endpoint = self.endpoint.ok_or_else(|| {
             format!("The power-profile daemon owns profile changes, but its D-Bus interface is unavailable. {hint}")
         })?;
-        set(endpoint, name).map_err(|err| {
+        set(endpoint, policy).map_err(|err| {
             format!("The power-profile daemon owns profile changes and could not set '{name}': {err}. {hint}")
         })?;
         Ok(true)
@@ -377,7 +379,7 @@ mod tests {
     #[test]
     fn rejects_unmapped_profiles_and_daemon_failures() {
         let services = Services::from_output(INACTIVE, PPD_BOTH);
-        for name in ["quiet", "cool", "unknown"] {
+        for name in ["cool", "unknown"] {
             let err = services
                 .route(name, |_, _| panic!("must not map distinct presets"))
                 .unwrap_err();
@@ -393,6 +395,22 @@ mod tests {
             .route("balanced", |_, _| panic!("no D-Bus endpoint"))
             .unwrap_err()
             .contains("D-Bus interface is unavailable"));
+    }
+
+    #[test]
+    fn routes_power_saving_firmware_presets_to_ppd_and_tuned_ppd() {
+        for dbus in [PPD_BOTH, TUNED_PPD] {
+            let services = Services::from_output(INACTIVE, dbus);
+            for name in ["low-power", "quiet", "power-saver"] {
+                assert!(services
+                    .route(name, |endpoint, policy| {
+                        assert_eq!(endpoint, Endpoint::Current);
+                        assert_eq!(policy, "power-saver");
+                        Ok(())
+                    })
+                    .unwrap());
+            }
+        }
     }
 
     #[test]

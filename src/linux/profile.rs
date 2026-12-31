@@ -291,4 +291,25 @@ mod tests {
         .unwrap();
         assert_eq!(after.current, "performance");
     }
+
+    #[test]
+    fn mapped_power_saver_policy_still_requires_an_exact_firmware_match() {
+        let sys = legacy("balanced", "balanced low-power quiet");
+        let request = |preset| {
+            set_profile(
+                read_at(sys.path()).unwrap(),
+                preset,
+                |_| {
+                    sys.write(ACPI, "low-power");
+                    Ok(true)
+                },
+                |_, _| panic!("must not fall back to a direct write"),
+            )
+        };
+        assert_eq!(request("low-power").unwrap().current, "low-power");
+        assert_eq!(
+            request("quiet").unwrap_err(),
+            "The daemon accepted 'quiet', but the firmware reports 'low-power'."
+        );
+    }
 }
