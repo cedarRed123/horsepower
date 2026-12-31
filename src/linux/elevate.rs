@@ -65,7 +65,7 @@ fn allowed_text(path: &str) -> bool {
     }
 }
 
-fn allowed(path: &Path) -> bool {
+pub(super) fn allowed(path: &Path) -> bool {
     path.to_str().is_some_and(allowed_text)
 }
 

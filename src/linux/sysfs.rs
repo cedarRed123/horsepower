@@ -24,8 +24,8 @@ pub fn write(path: impl AsRef<Path>, value: &str) -> Result<(), String> {
     }
 }
 
-pub fn exists(path: impl AsRef<Path>) -> bool {
-    path.as_ref().exists()
+pub(super) fn write_direct(path: &Path, value: &str) -> Result<(), String> {
+    fs::write(path, value).map_err(|err| format!("{}: {err}", path.display()))
 }
 
 pub fn list_dirs(path: impl AsRef<Path>) -> Vec<PathBuf> {
@@ -39,8 +39,4 @@ pub fn list_dirs(path: impl AsRef<Path>) -> Vec<PathBuf> {
         .collect();
     dirs.sort();
     dirs
-}
-
-pub fn permission_denied(error: &str) -> bool {
-    error.contains("Permission denied")
 }

@@ -2,6 +2,12 @@
 # Build the Linux release files from target/release.
 # Keep this file LF-only so Linux can execute it.
 set -eu
+for tool in dpkg-deb rpmbuild zstd; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    printf 'Linux packaging requires %s. Install it before running %s.\n' "$tool" "$0" >&2
+    exit 1
+  fi
+done
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n 1 | tr -d '\r')
 out="$root/dist"
@@ -55,14 +61,11 @@ Maintainer: HorsePower
 Description: HP performance profiles and laptop controls
  Early Linux build. Tested only in a virtual machine, not on a native HP PC.
 EOF
-if command -v dpkg-deb >/dev/null 2>&1; then
-  dpkg-deb --build "$out/deb" "$out/horsepower_amd64.deb"
-fi
+dpkg-deb --root-owner-group --build "$out/deb" "$out/horsepower_amd64.deb"
 
-if command -v rpmbuild >/dev/null 2>&1; then
-  rpmroot="$out/rpmbuild"
-  mkdir -p "$rpmroot/BUILD" "$rpmroot/RPMS" "$rpmroot/SOURCES" "$rpmroot/SPECS" "$rpmroot/SRPMS"
-  cat > "$rpmroot/SPECS/horsepower.spec" <<EOF
+rpmroot="$out/rpmbuild"
+mkdir -p "$rpmroot/BUILD" "$rpmroot/RPMS" "$rpmroot/SOURCES" "$rpmroot/SPECS" "$rpmroot/SRPMS"
+cat > "$rpmroot/SPECS/horsepower.spec" <<EOF
 Name: horsepower
 Version: $version
 Release: 1
@@ -85,6 +88,7 @@ install -m 644 $root/THIRD-PARTY-LICENSES.txt %{buildroot}/usr/share/doc/horsepo
 mkdir -p %{buildroot}/usr/lib/udev/rules.d
 install -m 644 $root/linux/90-horsepower-backlight.rules %{buildroot}/usr/lib/udev/rules.d/90-horsepower-backlight.rules
 %files
+%defattr(-,root,root,-)
 /usr/bin/horsepower
 /usr/bin/hp-control
 /usr/lib/horsepower/horsepower-write
@@ -95,9 +99,8 @@ install -m 644 $root/linux/90-horsepower-backlight.rules %{buildroot}/usr/lib/ud
 /usr/share/doc/horsepower/THIRD-PARTY-LICENSES.txt
 /usr/lib/udev/rules.d/90-horsepower-backlight.rules
 EOF
-  rpmbuild --define "_topdir $rpmroot" -bb "$rpmroot/SPECS/horsepower.spec"
-  cp "$rpmroot/RPMS/x86_64/"horsepower-"$version"-1*.rpm "$out/horsepower-linux.x86_64.rpm"
-fi
+rpmbuild --define "_topdir $rpmroot" -bb "$rpmroot/SPECS/horsepower.spec"
+cp "$rpmroot/RPMS/x86_64/"horsepower-"$version"-1*.rpm "$out/horsepower-linux.x86_64.rpm"
 
 arch="$out/arch"
 mkdir -p "$arch/usr/bin" "$arch/usr/lib/horsepower" "$arch/usr/share/applications" \
@@ -127,7 +130,7 @@ depend = libx11
 depend = libxkbcommon-x11
 depend = polkit
 EOF
-tar -C "$arch" --zstd -cf "$out/horsepower-linux.pkg.tar.zst" .PKGINFO usr
+tar -C "$arch" --owner=0 --group=0 --zstd -cf "$out/horsepower-linux.pkg.tar.zst" .PKGINFO usr
 
 echo "Wrote packages in $out"
 ls -l "$out"

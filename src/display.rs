@@ -4,11 +4,20 @@ use windows::core::Result;
 use windows::Win32::Devices::Display::{
     DisplayConfigGetDeviceInfo, DisplayConfigSetDeviceInfo, GetDisplayConfigBufferSizes,
     QueryDisplayConfig, DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
-    DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE, DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO,
-    DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL, DISPLAYCONFIG_PATH_INFO,
-    DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE, QDC_ONLY_ACTIVE_PATHS,
+    DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE,
+    DISPLAYCONFIG_DEVICE_INFO_TYPE, DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO, DISPLAYCONFIG_MODE_INFO,
+    DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL,
+    DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED,
+    DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE, QDC_ONLY_ACTIVE_PATHS,
 };
-use windows::Win32::System::Variant::{VariantToUInt32, VARIANT};
+use windows::Win32::{
+    Foundation::{E_FAIL, WIN32_ERROR},
+    Graphics::Gdi::DISPLAYCONFIG_COLOR_ENCODING,
+    System::Variant::{VariantToUInt32, VARIANT},
+};
+
+#[path = "display_hdr.rs"]
+mod hdr_state;
 
 use crate::wmi;
 
@@ -49,8 +58,75 @@ pub fn set_brightness(percent: u8) -> Result<()> {
     Ok(())
 }
 
-/// The built-in panel's HDR support, if it has a path at all.
-fn panel() -> Result<Option<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>> {
+// The Windows SDK declares these packets in wingdi.h, but windows 0.62 omits them.
+#[repr(C)]
+struct AdvancedColorInfo2 {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    flags: u32,
+    color_encoding: DISPLAYCONFIG_COLOR_ENCODING,
+    bits_per_color_channel: u32,
+    active_color_mode: i32,
+}
+
+#[repr(C)]
+struct SetHdrState {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    flags: u32,
+}
+
+const GET_ADVANCED_COLOR_INFO_2: DISPLAYCONFIG_DEVICE_INFO_TYPE =
+    DISPLAYCONFIG_DEVICE_INFO_TYPE(15);
+const SET_HDR_STATE: DISPLAYCONFIG_DEVICE_INFO_TYPE = DISPLAYCONFIG_DEVICE_INFO_TYPE(16);
+
+struct HdrPanel {
+    target: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    enabled: bool,
+    modern: bool,
+}
+
+fn request<T>(
+    mut target: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    kind: DISPLAYCONFIG_DEVICE_INFO_TYPE,
+) -> DISPLAYCONFIG_DEVICE_INFO_HEADER {
+    target.r#type = kind;
+    target.size = std::mem::size_of::<T>() as u32;
+    target
+}
+
+fn panel_hdr_state(target: DISPLAYCONFIG_DEVICE_INFO_HEADER) -> Option<HdrPanel> {
+    let mut info = AdvancedColorInfo2 {
+        header: request::<AdvancedColorInfo2>(target, GET_ADVANCED_COLOR_INFO_2),
+        flags: 0,
+        color_encoding: DISPLAYCONFIG_COLOR_ENCODING::default(),
+        bits_per_color_channel: 0,
+        active_color_mode: 0,
+    };
+    if unsafe { DisplayConfigGetDeviceInfo((&raw mut info).cast()) } == 0 {
+        return hdr_state::modern_state(info.flags).map(|enabled| HdrPanel {
+            target,
+            enabled,
+            modern: true,
+        });
+    }
+
+    let mut info = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO {
+        header: request::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>(
+            target,
+            DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
+        ),
+        ..Default::default()
+    };
+    if unsafe { DisplayConfigGetDeviceInfo((&raw mut info).cast()) } != 0 {
+        return None;
+    }
+    hdr_state::legacy_state(unsafe { info.Anonymous.value }).map(|enabled| HdrPanel {
+        target,
+        enabled,
+        modern: false,
+    })
+}
+
+fn panel() -> Result<Option<HdrPanel>> {
     let (mut paths, mut modes) = (0, 0);
     unsafe {
         GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths, &mut modes).ok()?;
@@ -66,16 +142,22 @@ fn panel() -> Result<Option<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>> {
         )
         .ok()?;
         for path in path.iter().take(paths as usize) {
-            if path.targetInfo.outputTechnology != DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL {
+            if !matches!(
+                path.targetInfo.outputTechnology,
+                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL
+                    | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS
+                    | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED
+                    | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED
+            ) {
                 continue;
             }
-            let mut info = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO::default();
-            info.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO;
-            info.header.size = std::mem::size_of_val(&info) as u32;
-            info.header.adapterId = path.targetInfo.adapterId;
-            info.header.id = path.targetInfo.id;
-            if DisplayConfigGetDeviceInfo(&mut info.header) == 0 {
-                return Ok(Some(info));
+            let target = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                adapterId: path.targetInfo.adapterId,
+                id: path.targetInfo.id,
+                ..Default::default()
+            };
+            if let Some(panel) = panel_hdr_state(target) {
+                return Ok(Some(panel));
             }
         }
     }
@@ -84,21 +166,27 @@ fn panel() -> Result<Option<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>> {
 
 /// `Some(on)` when the panel supports HDR.
 pub fn hdr() -> Option<bool> {
-    let info = panel().ok()??;
-    let bits = unsafe { info.Anonymous.value };
-    (bits & 1 != 0).then_some(bits & 2 != 0)
+    panel().ok()?.map(|panel| panel.enabled)
 }
 
-#[allow(clippy::field_reassign_with_default)] // the header is copied from the query
 pub fn set_hdr(on: bool) -> Result<()> {
-    let Some(info) = panel()? else {
-        return Err(windows::Win32::Foundation::E_FAIL.into());
+    let panel = panel()?.ok_or(E_FAIL)?;
+    let code = if panel.modern {
+        let set = SetHdrState {
+            header: request::<SetHdrState>(panel.target, SET_HDR_STATE),
+            flags: u32::from(on),
+        };
+        unsafe { DisplayConfigSetDeviceInfo((&raw const set).cast()) }
+    } else {
+        let mut set = DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE {
+            header: request::<DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE>(
+                panel.target,
+                DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE,
+            ),
+            ..Default::default()
+        };
+        set.Anonymous.value = u32::from(on);
+        unsafe { DisplayConfigSetDeviceInfo((&raw const set).cast()) }
     };
-    let mut set = DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE::default();
-    set.header = info.header;
-    set.header.r#type = DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE;
-    set.header.size = std::mem::size_of_val(&set) as u32;
-    set.Anonymous.value = u32::from(on);
-    let code = unsafe { DisplayConfigSetDeviceInfo(&set.header) };
-    windows::Win32::Foundation::WIN32_ERROR(code as u32).ok()
+    WIN32_ERROR(code as u32).ok()
 }

@@ -21,9 +21,30 @@ echo "backlight:"
 ls /sys/class/backlight 2>/dev/null || echo missing
 echo "power_supply:"
 ls /sys/class/power_supply 2>/dev/null || echo missing
-command -v powerprofilesctl >/dev/null && powerprofilesctl get || echo "powerprofilesctl: missing"
-command -v systemctl >/dev/null && systemctl is-active power-profiles-daemon || echo "power-profiles-daemon: inactive or missing"
+if command -v powerprofilesctl >/dev/null; then
+  powerprofilesctl get || echo "powerprofilesctl get: failed (exit $?)"
+else
+  echo "powerprofilesctl: missing"
+fi
+if command -v systemctl >/dev/null; then
+  if state=$(systemctl is-active power-profiles-daemon); then
+    echo "power-profiles-daemon: $state"
+  else
+    status=$?
+    case "$state" in
+      inactive|failed|activating|deactivating|maintenance|unknown)
+        echo "power-profiles-daemon: $state" ;;
+      *) echo "systemctl is-active: failed (exit $status)" ;;
+    esac
+  fi
+else
+  echo "systemctl: missing"
+fi
 test -x /usr/lib/horsepower/horsepower-write && echo "horsepower-write: installed" || echo "horsepower-write: missing"
 test -f /usr/share/polkit-1/actions/org.horsepower.write.policy && echo "polkit policy: installed" || echo "polkit policy: missing"
-command -v hp-control >/dev/null && hp-control status || echo "hp-control: not installed"
+if command -v hp-control >/dev/null; then
+  hp-control status || echo "hp-control status: failed (exit $?)"
+else
+  echo "hp-control: not installed"
+fi
 command -v horsepower >/dev/null && echo "horsepower: installed" || echo "horsepower: not installed"

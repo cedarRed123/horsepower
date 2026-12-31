@@ -8,6 +8,8 @@ mod account;
 mod bios;
 #[cfg(windows)]
 mod cache;
+#[cfg(test)]
+mod display_hdr;
 #[cfg(windows)]
 #[allow(dead_code)] // the app uses the rest
 mod environment;
@@ -129,6 +131,10 @@ fn run_platform(action: Action) -> Result<ExitCode, String> {
 }
 
 #[cfg(not(windows))]
+#[allow(
+    dead_code,
+    reason = "The Linux GUI compiles the same modules and uses the GUI-only APIs."
+)]
 mod linux;
 
 #[cfg(not(windows))]
@@ -161,7 +167,7 @@ fn main() -> ExitCode {
         .collect::<Result<Vec<_>, _>>();
     #[cfg(not(windows))]
     {
-        return match args
+        match args
             .map_err(|_| "Arguments must be valid Unicode".to_owned())
             .and_then(|args| linux::cli::run(&args))
         {
@@ -170,7 +176,7 @@ fn main() -> ExitCode {
                 eprintln!("{err}");
                 ExitCode::FAILURE
             }
-        };
+        }
     }
     #[cfg(windows)]
     match args
