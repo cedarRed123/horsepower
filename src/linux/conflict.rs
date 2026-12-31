@@ -219,7 +219,7 @@ impl Services {
         let hint = "Use the desktop power settings to see available daemon modes.";
         let policy = match name {
             "balanced" | "performance" | "power-saver" => name,
-            "low-power" | "quiet" => "power-saver",
+            "low-power" => "power-saver",
             _ => return Err(format!(
                 "The power-profile daemon owns profile changes. It has no exact policy for the firmware preset '{name}'. {hint}"
             )),
@@ -379,7 +379,7 @@ mod tests {
     #[test]
     fn rejects_unmapped_profiles_and_daemon_failures() {
         let services = Services::from_output(INACTIVE, PPD_BOTH);
-        for name in ["cool", "unknown"] {
+        for name in ["quiet", "cool", "unknown"] {
             let err = services
                 .route(name, |_, _| panic!("must not map distinct presets"))
                 .unwrap_err();
@@ -398,10 +398,10 @@ mod tests {
     }
 
     #[test]
-    fn routes_power_saving_firmware_presets_to_ppd_and_tuned_ppd() {
+    fn routes_low_power_to_ppd_and_tuned_ppd_without_mapping_quiet() {
         for dbus in [PPD_BOTH, TUNED_PPD] {
             let services = Services::from_output(INACTIVE, dbus);
-            for name in ["low-power", "quiet", "power-saver"] {
+            for name in ["low-power", "power-saver"] {
                 assert!(services
                     .route(name, |endpoint, policy| {
                         assert_eq!(endpoint, Endpoint::Current);
@@ -410,6 +410,10 @@ mod tests {
                     })
                     .unwrap());
             }
+            assert!(services
+                .route("quiet", |_, _| panic!("must not change the daemon policy"))
+                .unwrap_err()
+                .contains("no exact policy"));
         }
     }
 
