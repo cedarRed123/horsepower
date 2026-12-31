@@ -61,7 +61,7 @@ Maintainer: HorsePower
 Description: HP performance profiles and laptop controls
  Early Linux build. Tested only in a virtual machine, not on a native HP PC.
 EOF
-dpkg-deb --build "$out/deb" "$out/horsepower_amd64.deb"
+dpkg-deb --root-owner-group --build "$out/deb" "$out/horsepower_amd64.deb"
 
 rpmroot="$out/rpmbuild"
 mkdir -p "$rpmroot/BUILD" "$rpmroot/RPMS" "$rpmroot/SOURCES" "$rpmroot/SPECS" "$rpmroot/SRPMS"
@@ -88,6 +88,7 @@ install -m 644 $root/THIRD-PARTY-LICENSES.txt %{buildroot}/usr/share/doc/horsepo
 mkdir -p %{buildroot}/usr/lib/udev/rules.d
 install -m 644 $root/linux/90-horsepower-backlight.rules %{buildroot}/usr/lib/udev/rules.d/90-horsepower-backlight.rules
 %files
+%defattr(-,root,root,-)
 /usr/bin/horsepower
 /usr/bin/hp-control
 /usr/lib/horsepower/horsepower-write
@@ -129,7 +130,7 @@ depend = libx11
 depend = libxkbcommon-x11
 depend = polkit
 EOF
-tar -C "$arch" --zstd -cf "$out/horsepower-linux.pkg.tar.zst" .PKGINFO usr
+tar -C "$arch" --owner=0 --group=0 --zstd -cf "$out/horsepower-linux.pkg.tar.zst" .PKGINFO usr
 
 echo "Wrote packages in $out"
 ls -l "$out"
