@@ -6,7 +6,6 @@ use super::sysfs;
 pub struct Device {
     pub vendor: Option<String>,
     pub product: Option<String>,
-    pub serial: Option<String>,
     pub bios: Option<String>,
     pub board: Option<String>,
 }
@@ -24,15 +23,33 @@ pub fn read() -> Device {
     Device {
         vendor: dmi("sys_vendor"),
         product: dmi("product_name"),
-        serial: dmi("product_serial"),
         bios: dmi("bios_version"),
         board: dmi("board_name"),
     }
 }
 
 pub fn is_hp(device: &Device) -> bool {
-    device
-        .vendor
-        .as_deref()
-        .is_some_and(|vendor| vendor.to_ascii_uppercase().contains("HP"))
+    device.vendor.as_deref().is_some_and(|vendor| {
+        vendor.eq_ignore_ascii_case("Hewlett-Packard") || vendor.to_ascii_uppercase().contains("HP")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_hp, Device};
+
+    #[test]
+    fn recognizes_current_and_historical_hp_vendor_names() {
+        for vendor in ["HP", "HP Inc.", "Hewlett-Packard", "hewlett-packard"] {
+            assert!(is_hp(&Device {
+                vendor: Some(vendor.to_owned()),
+                ..Device::default()
+            }));
+        }
+        assert!(!is_hp(&Device {
+            vendor: Some("Cloud Hypervisor".to_owned()),
+            ..Device::default()
+        }));
+        assert!(!is_hp(&Device::default()));
+    }
 }

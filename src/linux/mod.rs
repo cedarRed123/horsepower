@@ -9,5 +9,9 @@ pub mod device;
 pub mod elevate;
 pub mod power;
 pub mod profile;
+pub mod saved_profiles;
 pub mod sysfs;
 pub mod update;
+
+#[cfg(test)]
+mod test_support;

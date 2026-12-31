@@ -81,7 +81,9 @@ HorsePower on Linux talks to the kernel and the desktop, not to myHP. It uses AC
 
 This Linux build is early. It was built and started in a QEMU virtual machine. It has not been run on a native HP laptop, so HP profile and BIOS writes are unproven on real hardware. The VM has no HP firmware, so those controls correctly stay unavailable there.
 
-The window needs X11 libraries and `pkexec`. On CachyOS / Arch that is `libx11`, `libxkbcommon-x11`, and `polkit`. If `power-profiles-daemon` is running, HorsePower asks it to change the profile instead of writing sysfs behind its back. `cachy-check.sh`, in the repo and in the tarball, prints the HP firmware paths and changes no settings. The deb, rpm and pacman packages do not install that script.
+Use **Saved profiles** in the Linux window to capture selected current settings, apply them, or delete them. Profiles are stored in `$XDG_CONFIG_HOME/horsepower/profiles.conf` (default: `~/.config/horsepower/profiles.conf`). Set at most one profile for each power source, then run `horsepower --background` in your desktop session to apply those profiles when plugging in or unplugging. The watcher does not apply anything at startup, prompt for elevation, or change BIOS switches. Settings that require authorization must be applied from the window.
+
+The window needs X11 libraries and `pkexec`. On CachyOS / Arch that is `libx11`, `libxkbcommon-x11`, and `polkit`. The window and `hp-control probe` report Linux power services and HP driver interfaces. If a Power Profiles daemon (including TuneD PPD) is active, HorsePower requests an exact matching policy through D-Bus or reports why it cannot; it does not substitute another preset or fall back to a sysfs write. `cachy-check.sh`, in the repo and in the tarball, prints the HP firmware paths and changes no settings. The deb, rpm and pacman packages do not install that script.
 
 Release files:
 
@@ -114,7 +116,7 @@ From source on CachyOS / Arch:
 ```bash
 sudo pacman -S --needed libx11 libxkbcommon-x11 polkit
 cargo build --release
-./target/release/hp-control status
+./target/release/hp-control probe
 ./target/release/horsepower
 ```
 
