@@ -2270,7 +2270,20 @@ fn main() -> eframe::Result {
         [icon.width as usize, icon.height as usize],
         &icon.rgba,
     );
+    // wgpu presents through DXGI instead of WGL. Under GPU load the OpenGL
+    // swap path can stop reaching the screen while the app keeps rendering;
+    // DXGI flip-model presents do not stall that way. LowPower picks the
+    // integrated GPU rather than the discrete one.
+    let wgpu_setup = eframe::egui_wgpu::WgpuSetupCreateNew {
+        power_preference: eframe::wgpu::PowerPreference::LowPower,
+        ..eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle()
+    };
     let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Wgpu,
+        wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
+            wgpu_setup: eframe::egui_wgpu::WgpuSetup::CreateNew(wgpu_setup),
+            ..Default::default()
+        },
         viewport: egui::ViewportBuilder::default()
             .with_icon(icon)
             .with_inner_size([780.0, 640.0])

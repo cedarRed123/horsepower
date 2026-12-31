@@ -1,6 +1,6 @@
 [package]
 name = "hp-control"
-version = "0.1.8"
+version = "0.1.9"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -47,8 +47,10 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-# No web links, clipboard, saved state or wgpu: this process runs elevated.
-eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts"] }
+# No web links, clipboard or saved state: this process runs elevated.
+# wgpu (DXGI) rather than only glow (WGL): under GPU load the OpenGL present
+# path can leave the window blank while the app keeps rendering.
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "wgpu", "default_fonts"] }
 
 [dependencies]
 # Only for its trait: eframe hands out its window with it.
