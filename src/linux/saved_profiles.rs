@@ -1,7 +1,7 @@
 //! Per-user saved settings and the AC/battery watcher.
 
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -312,12 +312,14 @@ impl Store {
 
     pub fn save(&self, profile: SavedProfile) -> Result<Catalog, String> {
         profile.encode()?;
+        let _lock = self.lock()?;
         let mut catalog = self.load()?;
         catalog.replace(profile);
         self.persist(catalog)
     }
 
     pub fn delete(&self, name: &str) -> Result<Catalog, String> {
+        let _lock = self.lock()?;
         let mut catalog = self.load()?;
         let count = catalog.entries.len();
         catalog.entries.retain(|entry| entry.name != name);
@@ -325,6 +327,29 @@ impl Store {
             return Err(format!("Profile '{name}' no longer exists."));
         }
         self.persist(catalog)
+    }
+
+    fn lock_file(&self) -> io::Result<File> {
+        let parent = self
+            .0
+            .parent()
+            .ok_or_else(|| io::Error::other("Missing config directory"))?;
+        fs::create_dir_all(parent)?;
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(parent.join(".profiles.lock"))
+    }
+
+    fn lock(&self) -> Result<File, String> {
+        let acquire = || -> io::Result<File> {
+            let file = self.lock_file()?;
+            file.lock()?;
+            Ok(file)
+        };
+        acquire().map_err(|err| format!("{}: could not lock profiles: {err}", self.0.display()))
     }
 
     fn persist(&self, mut catalog: Catalog) -> Result<Catalog, String> {
@@ -492,6 +517,31 @@ mod tests {
         assert_eq!(store.delete("Work").unwrap().entries, [updated]);
         assert!(store.delete("Work").is_err());
         assert!(store.delete("Home").unwrap().entries.is_empty());
+    }
+
+    #[test]
+    fn overlapping_edits_use_the_latest_catalog() {
+        let tree = TempTree::new();
+        let path = tree.path().join("horsepower/profiles.conf");
+        let first = Store(path.clone());
+        let second = Store(path);
+        let old = SavedProfile::decode("Old\tbrightness=10").unwrap();
+        let new = SavedProfile::decode("New\tbrightness=90").unwrap();
+        first.save(old).unwrap();
+
+        let lock = first.lock().unwrap();
+        assert!(matches!(
+            second.lock_file().unwrap().try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        let save = std::thread::spawn(move || second.save(new));
+        first.persist(Catalog::default()).unwrap();
+        drop(lock);
+
+        let entries = save.join().unwrap().unwrap().entries;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "New");
+        assert_eq!(first.load().unwrap().entries, entries);
     }
 
     #[test]
