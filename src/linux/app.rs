@@ -170,9 +170,11 @@ impl eframe::App for App {
             .show(ui, |ui| {
                 if let Some(err) = &self.error {
                     let dismissed = ui
-                        .horizontal(|ui| {
-                            ui.colored_label(ui.visuals().error_fg_color, err);
-                            ui.small_button("Dismiss").clicked()
+                        .with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                            let dismissed = ui.small_button("Dismiss").clicked();
+                            let text = egui::RichText::new(err).color(ui.visuals().error_fg_color);
+                            ui.add(egui::Label::new(text).wrap());
+                            dismissed
                         })
                         .inner;
                     if dismissed {
