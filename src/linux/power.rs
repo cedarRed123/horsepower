@@ -49,9 +49,9 @@ fn on_ac_at(root: &Path) -> Option<bool> {
     let mut unknown = false;
     for dir in sysfs::list_dirs(root) {
         if ac_supply(&kind(&dir)) {
-            match sysfs::read_ok(dir.join("online")).as_deref() {
-                Some("1") => return Some(true),
-                Some("0") => offline = true,
+            match number(&dir, "online") {
+                Some(value) if value > 0 => return Some(true),
+                Some(0) => offline = true,
                 _ => unknown = true,
             }
         }
@@ -138,6 +138,16 @@ mod tests {
         sys.write("USB/online", "unknown");
         assert_eq!(on_ac_at(sys.path()), None);
         sys.write("USB/online", "1");
+        assert_eq!(on_ac_at(sys.path()), Some(true));
+    }
+
+    #[test]
+    fn treats_programmable_usb_charging_as_online() {
+        let sys = TempTree::new();
+        sys.write("AC/type", "Mains");
+        sys.write("AC/online", "0");
+        sys.write("USB/type", "USB_PD");
+        sys.write("USB/online", "2");
         assert_eq!(on_ac_at(sys.path()), Some(true));
     }
 
