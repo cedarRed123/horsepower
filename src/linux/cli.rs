@@ -194,14 +194,20 @@ mod tests {
         };
         install_stub("uname", "echo fixture");
         install_stub("cat", "exit 1");
-        install_stub("ls", "exit 1");
+        install_stub("ls", "exit 0");
         let output = || {
             let output = Command::new("/bin/sh")
                 .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/linux/cachy-check.sh"))
                 .env("PATH", fixture.path())
                 .output()
                 .unwrap();
-            assert!(output.status.success());
+            assert!(
+                output.status.success(),
+                "cachy-check exited {}\nstdout: {}\nstderr: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
             String::from_utf8(output.stdout).unwrap()
         };
         let missing = output();
