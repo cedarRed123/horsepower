@@ -54,13 +54,18 @@ fn set_with(
 }
 
 impl Panel {
-    fn percent(&self) -> Option<u8> {
+    fn raw(&self) -> Option<u32> {
         let value: u32 = sysfs::read_ok(&self.brightness)?.parse().ok()?;
-        if self.max == 0 || value > self.max {
-            return None;
-        }
+        (self.max > 0 && value <= self.max).then_some(value)
+    }
+
+    fn as_percent(&self, value: u32) -> u8 {
         let max = u64::from(self.max);
-        Some(((u64::from(value) * 100 + max / 2) / max) as u8)
+        ((u64::from(value) * 100 + max / 2) / max) as u8
+    }
+
+    fn percent(&self) -> Option<u8> {
+        self.raw().map(|value| self.as_percent(value))
     }
 
     fn set_with(
@@ -72,8 +77,9 @@ impl Panel {
         let value =
             ((u64::from(percent) * u64::from(self.max) + 50) / 100).max(u64::from(percent > 0));
         write(&self.brightness, &value.to_string())?;
-        let actual = self.percent().ok_or("Could not read brightness back.")?;
-        if actual.abs_diff(percent) > 1 {
+        let actual_raw = self.raw().ok_or("Could not read brightness back.")?;
+        let actual = self.as_percent(actual_raw);
+        if u64::from(actual_raw).abs_diff(value) > 1 {
             return Err(format!(
                 "Requested {percent}% brightness, but the device reports {actual}%."
             ));
@@ -94,7 +100,7 @@ mod tests {
     }
 
     #[test]
-    fn verifies_the_same_panel_at_one_percent_tolerance() {
+    fn verifies_the_same_panel_with_one_step_tolerance() {
         let sys = TempTree::new();
         raw_panel(&sys);
         let panel = panel_at(sys.path()).unwrap();
@@ -110,6 +116,22 @@ mod tests {
             })
             .unwrap();
         assert_eq!(actual, 49);
+    }
+
+    #[test]
+    fn verifies_coarse_brightness_in_raw_steps() {
+        let sys = TempTree::new();
+        raw_panel(&sys);
+        sys.write("panel/max_brightness", "15");
+        let panel = panel_at(sys.path()).unwrap();
+        for (raw, expected) in [("8", Ok(53)), ("7", Ok(47)), ("6", Err(()))] {
+            let actual = panel.set_with(50, |_, value| {
+                assert_eq!(value, "8");
+                sys.write("panel/brightness", raw);
+                Ok(())
+            });
+            assert_eq!(actual.map_err(|_| ()), expected);
+        }
     }
 
     #[test]
