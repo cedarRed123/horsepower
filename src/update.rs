@@ -277,18 +277,47 @@ fn request_with_progress(
 }
 
 fn current_is_prerelease() -> bool {
-    let path = format!("/repos/cedarRed123/horsepower/releases/tags/v{VERSION}");
-    get(w!("api.github.com"), &path)
-        .ok()
-        .and_then(|json| {
-            let object = JsonObject::Parse(&HSTRING::from(String::from_utf8_lossy(&json).as_ref())).ok()?;
-            let tag = object
-                .GetNamedString(&HSTRING::from("tag_name"))
-                .ok()?
-                .to_string();
-            Some(flag(&object, "prerelease") || tag_is_prerelease(&tag))
-        })
-        .unwrap_or(false)
+    installed_is_prerelease(VERSION, |path| request(w!("api.github.com"), path).ok())
+}
+
+fn installed_is_prerelease(version: &str, fetch: impl Fn(&str) -> Option<(u32, Vec<u8>)>) -> bool {
+    let path = format!("/repos/cedarRed123/horsepower/releases/tags/v{version}");
+    let is_prerelease = |object: &JsonObject, prefix: Option<&str>| {
+        if flag(object, "draft") {
+            return false;
+        }
+        object
+            .GetNamedString(&HSTRING::from("tag_name"))
+            .ok()
+            .is_some_and(|tag| {
+                let tag = tag.to_string();
+                prefix.is_none_or(|prefix| tag.starts_with(prefix) && tag.len() > prefix.len())
+                    && (flag(object, "prerelease") || tag_is_prerelease(&tag))
+            })
+    };
+    match fetch(&path) {
+        Some((200, json)) if json.len() <= LARGEST => {
+            JsonObject::Parse(&HSTRING::from(String::from_utf8_lossy(&json).as_ref()))
+                .is_ok_and(|object| is_prerelease(&object, None))
+        }
+        Some((404, _)) => {
+            let Some((200, json)) = fetch(RELEASES).filter(|(_, json)| json.len() <= LARGEST)
+            else {
+                return false;
+            };
+            let Ok(list) =
+                JsonArray::Parse(&HSTRING::from(String::from_utf8_lossy(&json).as_ref()))
+            else {
+                return false;
+            };
+            let prefix = format!("v{version}-");
+            (0..list.Size().unwrap_or(0)).any(|index| {
+                list.GetObjectAt(index)
+                    .is_ok_and(|object| is_prerelease(&object, Some(&prefix)))
+            })
+        }
+        _ => false,
+    }
 }
 
 /// If this copy is a GitHub pre-release and the user has not picked a channel,
@@ -622,6 +651,42 @@ mod tests {
     use super::*;
 
     const HASH: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    #[test]
+    fn detects_installed_prereleases_with_suffixed_tags_after_a_404() {
+        let exact = "/repos/cedarRed123/horsepower/releases/tags/v0.1.9";
+        let detect = |status, body: &str, list: &str| {
+            installed_is_prerelease("0.1.9", |path| match path {
+                path if path == exact => Some((status, body.as_bytes().to_vec())),
+                RELEASES => {
+                    assert_eq!(status, 404);
+                    Some((200, list.as_bytes().to_vec()))
+                }
+                _ => panic!("unexpected release endpoint: {path}"),
+            })
+        };
+        let suffixed = r#"[{"tag_name":"v0.1.9-alpha","prerelease":true}]"#;
+        assert!(detect(404, "", suffixed));
+        assert!(detect(
+            200,
+            r#"{"tag_name":"v0.1.9","prerelease":true}"#,
+            ""
+        ));
+        assert!(!detect(200, r#"{"tag_name":"v0.1.9"}"#, suffixed));
+        assert!(!detect(503, "", suffixed));
+        assert!(!detect(404, "", "[]"));
+        assert!(!detect(404, "", "not JSON"));
+        assert!(!detect(
+            404,
+            "",
+            r#"[
+                {"tag_name":"v0.1.90-alpha","prerelease":true},
+                {"tag_name":"v0.1.9-alpha","prerelease":true,"draft":true},
+                {"tag_name":"v0.1.9-custom","prerelease":false}
+            ]"#
+        ));
+        assert_eq!(resolved_channel(Channel::Stable, true), Channel::Stable);
+    }
 
     #[test]
     fn orders_versions_by_number() {

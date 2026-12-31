@@ -8,6 +8,8 @@ mod account;
 mod bios;
 #[cfg(windows)]
 mod cache;
+#[cfg(test)]
+mod display_hdr;
 #[cfg(windows)]
 #[allow(dead_code)] // the app uses the rest
 mod environment;

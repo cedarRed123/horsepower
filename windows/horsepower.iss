@@ -1,5 +1,5 @@
 #define MyAppName "HorsePower"
-#define MyAppVersion "0.1.9"
+#define MyAppVersion "0.1.10"
 #define MyAppExeName "horsepower.exe"
 
 [Setup]

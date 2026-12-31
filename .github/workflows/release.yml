@@ -1,0 +1,186 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag (for example, v0.1.10)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    runs-on: ubuntu-22.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.version.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+      - name: Check release versions
+        id: version
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          installer=$(sed -n 's/^#define MyAppVersion "\(.*\)"/\1/p' windows/horsepower.iss | tr -d '\r')
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$TAG" != "v$version" || "$installer" != "$version" ]]; then
+            echo "::error::Tag ($TAG), Cargo version ($version), and installer version ($installer) must match."
+            exit 1
+          fi
+          {
+            printf 'tag=%s\n' "$TAG"
+            printf 'version=%s\n' "$version"
+            printf 'commit=%s\n' "$(git rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test
+        run: cargo test --locked --bin hp-control -- --test-threads=1
+      - name: Build and stage executables
+        shell: pwsh
+        run: |
+          $env:CARGO_ENCODED_RUSTFLAGS = @(
+            '-C', 'target-feature=+crt-static',
+            '-C', 'control-flow-guard',
+            "--remap-path-prefix=$env:GITHUB_WORKSPACE=/source",
+            "--remap-path-prefix=$env:USERPROFILE=~"
+          ) -join [char]31
+          cargo build --release --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force windows/stage | Out-Null
+          Copy-Item target/release/horsepower.exe, target/release/hp-control.exe windows/stage
+      - name: Compile installer
+        shell: pwsh
+        run: |
+          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          $compiler = if ($iscc) { $iscc.Source } else {
+            Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          }
+          if (-not (Test-Path -LiteralPath $compiler)) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          & $compiler windows/horsepower.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item dist/HorsePowerSetup.exe windows/stage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: horsepower-windows
+          if-no-files-found: error
+          path: windows/stage/
+
+  linux:
+    needs: version
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install build and packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libx11-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev \
+            dpkg-dev rpm zstd
+      - name: Test
+        run: cargo test --locked --bin hp-control -- --test-threads=1
+      - name: Build and package
+        run: |
+          cargo build --release --locked
+          ./target/release/hp-control --help
+          sh linux/package.sh
+          mkdir release-linux
+          cp dist/horsepower-linux-amd64.tar.gz dist/horsepower_amd64.deb \
+            dist/horsepower-linux.x86_64.rpm dist/horsepower-linux.pkg.tar.zst release-linux/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: horsepower-linux
+          if-no-files-found: error
+          path: release-linux/
+
+  publish:
+    needs: [version, windows, linux]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: horsepower-windows
+          path: release-assets/windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: horsepower-linux
+          path: release-assets/linux
+      - name: Publish and verify GitHub pre-release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
+        working-directory: release-assets
+        run: |
+          mv linux/horsepower-* linux/horsepower_amd64.deb .
+          mv windows/HorsePowerSetup.exe windows/horsepower.exe windows/hp-control.exe .
+          cp ../THIRD-PARTY-LICENSES.txt .
+          assets=(
+            HorsePowerSetup.exe
+            horsepower.exe
+            hp-control.exe
+            horsepower-linux-amd64.tar.gz
+            horsepower_amd64.deb
+            horsepower-linux.x86_64.rpm
+            horsepower-linux.pkg.tar.zst
+            THIRD-PARTY-LICENSES.txt
+          )
+          for asset in "${assets[@]}"; do
+            if [[ ! -s "$asset" ]]; then
+              echo "::error::Missing or empty release asset: $asset"
+              exit 1
+            fi
+          done
+          {
+            echo '## Verification'
+            echo
+            echo 'CI ran the hp-control tests and release builds on Windows and Linux, compiled the Windows installer, built the Linux packages, and ran Linux hp-control --help.'
+            echo 'CI did not run the Windows installer or test native HP firmware, HDR, or live AC/battery switching. This is an early Linux build, not a production-ready release.'
+            echo
+            echo '## SHA-256'
+            echo '```text'
+            sha256sum "${assets[@]}"
+            echo '```'
+          } > release-notes.md
+          gh release create "$TAG" "${assets[@]}" --verify-tag --prerelease \
+            --title "HorsePower $VERSION" --notes-file release-notes.md
+          gh release view "$TAG" --json tagName,isPrerelease,assets > release.json
+          jq -e --arg tag "$TAG" '.tagName == $tag and .isPrerelease' release.json
+          diff -u <(printf '%s\n' "${assets[@]}" | sort) <(jq -r '.assets[].name' release.json | sort)
